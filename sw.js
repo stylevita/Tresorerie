@@ -1,7 +1,7 @@
 // Mode hors connexion : garde les fichiers de l'appli sur le téléphone.
 // Stratégie « réseau d'abord » : la dernière version est prise si le réseau répond, sinon la copie locale.
 // cache: 'no-cache' : toujours revalider auprès du serveur, pour que les mises à jour arrivent tout de suite.
-const CACHE = 'tresorerie-v0.4.0';
+const CACHE = 'tresorerie-v0.4.1';
 const SHELL = ['./', './index.html', './styles.css', './app.js', './config.js', './lib/db.js', './lib/core.js', './lib/store.js', './lib/photo.js', './lib/ocr.js', './lib/backup.js', './lib/onedrive.js', './manifest.webmanifest', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', e => {
