@@ -313,3 +313,15 @@ form{display:flex;flex-direction:column;gap:14px}
 .lockbox img{align-self:center;border-radius:16px}
 .lockbox h2{font-family:var(--f-display);font-size:20px;margin:0}
 .lockbox form{gap:10px;text-align:left}
+
+/* Dépenses rapides */
+.favs{display:flex;flex-wrap:wrap;gap:8px}
+.fav{display:inline-flex;align-items:center;gap:7px;padding:8px 12px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:inherit;font:inherit;font-size:14px;cursor:pointer}
+.fav i{width:8px;height:8px;border-radius:50%;flex:none}
+.fav b{font-weight:600}
+.fav small{color:var(--muted);font-size:11px}
+.fav:active{transform:scale(.97)}
+form[data-form=depense]{margin-top:4px}
+/* Coût annuel */
+.barbtn{display:grid;width:100%;text-align:left;background:none;border:0;padding:0;color:inherit;font:inherit;cursor:pointer}
+.bar .n small{display:block;color:var(--muted);font-size:12px;font-weight:400}

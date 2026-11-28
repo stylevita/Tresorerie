@@ -178,6 +178,33 @@ function finHint() {
   const n = occurrences(r, start, end).length;
   return `${n} ${sel('sens') && sel('sens').value === 'entree' ? 'versement' : 'prélèvement'}${n > 1 ? 's' : ''} restant${n > 1 ? 's' : ''}` + (m ? ` · total ${money(n * m)}` : '') + '.';
 }
+// Dépenses rapides : celles refaites au moins 2 fois ces 4 derniers mois, enregistrées en un tap.
+const favAct = x => 'qdep:' + [x.cat, x.montant, x.espece ? 1 : 0, encodeURIComponent(x.note || '')].join('|');
+function favorites() {
+  const G = {}, from = D(-120);
+  S.deps.filter(d => d.date >= from).forEach(d => { const k = favAct(d); const g = G[k] = G[k] || { x: d, n: 0, last: 0 }; g.n++; if (d.date > g.last) { g.last = d.date; g.x = d; } });
+  return Object.values(G).filter(g => g.n >= 2).sort((a, b) => (b.n - a.n) || (b.last - a.last)).slice(0, 6).map(g => g.x);
+}
+function favHtml(card) {
+  const F = favorites(); if (!F.length) return '';
+  const chips = `<div class="favs">${F.map(x => `<button class="fav" data-act="${esc(favAct(x))}"><i style="background:${esc(cat(x.cat).c)}"></i><span>${esc(x.note || cat(x.cat).nom)}</span><b class="num">${money(x.montant)}</b>${x.espece ? '<small>espèces</small>' : ''}</button>`).join('')}</div>`;
+  return card ? `<section class="card"><div class="sechead"><h2 class="h2">Dépenses rapides</h2><span class="note">un tap = aujourd’hui</span></div>${chips}</section>`
+    : `<div class="label">Dépenses rapides · un tap pour enregistrer aujourd’hui</div>${chips}`;
+}
+// Coût des charges récurrentes ramené à l'année, du plus cher au moins cher.
+const PAR_AN = { hebdo: 52, mensuel: 12, trimestriel: 4, annuel: 1 };
+function annualHtml() {
+  const L = S.recs.filter(r => r.actif && r.sens === 'sortie').map(r => ({ r, an: r.montant * PAR_AN[r.freq], f: finInfo(r, S.occ) })).sort((a, b) => b.an - a.an);
+  if (!L.length) return '';
+  const tot = L.reduce((t, x) => t + x.an, 0), max = L[0].an;
+  return `<section class="card">
+    <div class="sechead"><h2 class="h2">Charges récurrentes sur un an</h2></div>
+    <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap"><span class="kpi num">${money(tot)}</span><span class="note">par an, soit ${money(Math.round(tot / 12))} par mois</span></div>
+    <div class="bars" style="margin-top:10px">${L.map(x => { const nx = occurrences(x.r, TODAY, D(400))[0];
+      return `<button class="bar barbtn" data-act="rec:${esc(x.r.id)}|${nx ? key(nx) : ''}"><span class="n">${esc(x.r.libelle)}<small>${esc(freqL(x.r))}${x.r.estime ? ' · estimé' : ''}${x.f && !x.f.termine ? ' · jusqu’au ' + esc(fLong(x.f.last || x.f.fin)) : ''}</small></span><span class="a num">${money(x.an)}<small>${Math.round(x.an / tot * 100)} %</small></span><span class="t"><i style="width:${x.an / max * 100}%;background:${esc(cat(x.r.cat).c)}"></i></span></button>`; }).join('')}</div>
+    <p class="note" style="margin:10px 0 0">Touchez une ligne pour la modifier ou l’arrêter. Un abonnement de 100 DH par mois coûte 1 200 DH par an.</p>
+  </section>`;
+}
 const viewSeg = () => `<div class="seg" role="group" aria-label="Affichage"><button data-act="echview:mois" aria-pressed="${S.ui.echView === 'mois'}">Par mois</button><button data-act="echview:liste" aria-pressed="${S.ui.echView === 'liste'}">Liste</button></div>`;
 const effetItem = e => ({ kind: 'effet', id: e.id, date: e.date, orig: e.date, late: isOpen(e) && e.date < TODAY, amt: e.sens === 'emis' ? -e.montant : e.montant, label: e.tiers, e });
 const monthName = d => { const s = d.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' }); return s.charAt(0).toUpperCase() + s.slice(1); };
@@ -286,7 +313,9 @@ function vDepenses() {
       ${S.cats.filter(c => c.budget && !M.byCat[c.id]).map(c => `<div class="bar"><span class="n">${esc(c.nom)}</span><span class="a num">0 DH<small>/ ${money(c.budget)}</small></span><span class="t"><i style="width:0"></i></span></div>`).join('')}</div>
     <p class="note" style="margin:10px 0 0">Fixez un budget mensuel par catégorie dans Réglages → Catégories.</p>
   </section>
+  ${favHtml(true)}
   <button class="btn primary" data-act="form:depense">Ajouter une dépense</button>
+  ${annualHtml()}
   ${M.deps.length ? `<section class="card">
     <div class="sechead"><h2 class="h2">Détail</h2><span class="note">${M.deps.length} dépense${M.deps.length > 1 ? 's' : ''}</span></div>
     ${Object.keys(groups).map(k => { const d = parseKey(k); return `<div class="label" style="margin-top:10px">${fDate(d)}</div><div class="list">${groups[k].map(x => `<button class="item" data-act="dep:${x.id}"><span class="catsq" style="background:${esc(cat(x.cat).c)}">${esc(cat(x.cat).nom.charAt(0))}</span><span class="imain"><span class="ilabel">${esc(x.note || cat(x.cat).nom)}</span><span class="isub"><span>${esc(cat(x.cat).nom)}</span>${x.espece ? '<span class="tag">Espèces</span>' : ''}</span></span><span class="iamt num">${money(-x.montant, true)}</span></button>`).join('')}</div>`; }).join('')}
@@ -302,7 +331,7 @@ function vReglages() {
   </div></section>
   <section class="card"><div class="label" style="margin-bottom:4px">Sauvegarde et export</div><div class="rows">
     <button class="row" data-act="lock"><div><b>Verrouillage</b><span>${lock.enabled() ? (lock.hasBiometric() ? 'Actif · Face ID et code' : 'Actif · code') : 'Désactivé · protéger l’appli par Face ID'}</span></div><span class="go">›</span></button>
-    <button class="row" data-act="ocr"><div><b>Lecture automatique des chèques</b><span>${ocr.hasKey() ? 'Active (IA Claude)' : 'Désactivée · ajouter une clé API'}</span></div><span class="go">›</span></button>
+    <button class="row" data-act="ocr"><div><b>Lecture des photos (chèques, tickets)</b><span>${ocr.hasKey() ? (ocr.autoRead() ? 'Active : lecture dès la photo' : 'Active : au choix, photo par photo') : 'Désactivée · ajouter une clé API'}</span></div><span class="go">›</span></button>
     <button class="row" data-act="backup"><div><b>Sauvegarde OneDrive</b><span class="${odConnected() && !BS.conflict && !BS.lastError ? '' : 'warnt'}">${esc(backupLine())}</span></div><span class="go">›</span></button>
     <button class="row" data-act="xlsx"><div><b>Exporter en Excel</b><span>Échéances, prévisions, récurrents, dépenses et synthèse mensuelle</span></div><span class="go">›</span></button>
     <button class="row" data-act="cal-all"><div><b>Ajouter les échéances au Calendrier</b><span>Chèques et LCN à venir, avec un rappel la veille</span></div><span class="go">›</span></button>
@@ -392,7 +421,7 @@ function sheetDep(id) {
   const x = S.deps.find(d => d.id === id); if (!x) return;
   openSheet(x.note || cat(x.cat).nom, `
     <dl class="kv"><dt>Montant</dt><dd class="num">${money(x.montant)}</dd><dt>Date</dt><dd>${fDate(x.date)}</dd><dt>Catégorie</dt><dd>${esc(cat(x.cat).nom)}</dd><dt>Paiement</dt><dd>${x.espece ? 'Espèces' : 'Compte bancaire'}</dd></dl>
-    <div class="stack" style="gap:10px"><button class="btn danger" data-act="ask-del-dep:${x.id}">Supprimer</button><div id="confirm"></div></div>`);
+    <div class="stack" style="gap:10px"><button class="btn" data-act="${esc(favAct(x))}">Refaire aujourd’hui</button><button class="btn danger" data-act="ask-del-dep:${x.id}">Supprimer</button><div id="confirm"></div></div>`);
 }
 function sheetAjouter() {
   const ic = (bg, fg, path) => `<span class="ci" style="background:var(${bg});color:var(${fg})"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${path}</svg></span>`;
@@ -452,7 +481,8 @@ function formRecurrent(id) {
   </form>`);
 }
 function formDepense() {
-  openSheet('Nouvelle dépense', `<form data-form="depense">
+  openSheet('Nouvelle dépense', `${favHtml(false)}<form data-form="depense">
+    ${ocr.hasKey() ? `<div class="photo"><img id="d-prev" alt="" hidden><label class="btn" for="d-photo">Photographier un ticket</label><input id="d-photo" type="file" accept="image/*" capture="environment" hidden></div><div id="ocr-status"></div>` : ''}
     <label class="field amount"><span>Montant (DH)</span><input id="d-montant" name="montant" type="text" inputmode="decimal" placeholder="0" required></label>
     <div class="field"><span>Catégorie</span>${catPicker('alim')}</div>
     <div class="two"><label class="field"><span>Date</span><input id="d-date" name="date" type="date" value="${key(TODAY)}" required></label><label class="field"><span>Note</span><input id="d-note" name="note" placeholder="Facultatif"></label></div>
@@ -747,6 +777,12 @@ async function onClick(ev) {
     case 'dep': sheetDep(arg); break;
     case 'ajouter': sheetAjouter(); break;
     case 'form': { const j = arg.indexOf(':'); const f = j < 0 ? arg : arg.slice(0, j), id = j < 0 ? null : arg.slice(j + 1); ({ effet: formEffet, recurrent: formRecurrent, depense: formDepense, echeancier: formEcheancier })[f](id); break; }
+    case 'qdep': {
+      const [c, m, e, ...n] = arg.split('|'); const montant = Number(m), espece = e === '1', note = decodeURIComponent(n.join('|'));
+      const x = { id: uid(), date: TODAY, cat: S.cats.some(k => k.id === c) ? c : 'div', montant, note, espece, creeLe: Date.now() };
+      S.deps.push(x); if (espece) S.compte.especes = esp() - montant; else S.compte.solde -= montant; saveCompte();
+      await store.save('depenses', x); closeSheet(); render(); toast((note || cat(x.cat).nom) + ' : ' + money(montant) + (espece ? ' (espèces)' : '') + ' ajouté.', 'del-dep:' + x.id); break;
+    }
     case 'simul': sheetSimul(); break;
     case 'lock': sheetLock(); break;
     case 'unlock-bio': lock.unlockBiometric().then(() => hideLock()).catch(e => showLock('Face ID n’a pas abouti. Réessayez ou utilisez le code. (' + (e && e.name || 'Erreur') + ')')); break;
@@ -792,6 +828,8 @@ async function onClick(ev) {
     case 'ask-del-cat': confirmBox('Supprimer cette catégorie ?', 'del-cat:' + arg, 'Supprimer'); break;
     case 'del-cat': S.cats = S.cats.filter(c => c.id !== arg); persist(store.remove('categories', arg)); closeSheet(); render(); toast('Catégorie supprimée.'); break;
     case 'ocr': sheetOcr(); break;
+    case 'ocr-read': if (arg === 'ticket') readTicketNow(); else readChequeNow(); break;
+    case 'ocr-auto': ocr.setAutoRead(!ocr.autoRead()); sheetOcr({ text: ocr.autoRead() ? 'Les photos seront lues dès qu’elles sont prises.' : 'Un bouton « Lire avec Claude » apparaîtra sous chaque photo : vous choisissez.' }); render(); break;
     case 'ocr-del': ocr.setKey(''); sheetOcr({ text: 'Clé retirée de ce téléphone.' }); render(); break;
     case 'ocr-test': t.disabled = true; t.textContent = 'Test…'; try { await ocr.testKey(); sheetOcr({ text: 'La clé fonctionne. La lecture automatique est active.' }); } catch (e) { sheetOcr({ text: e.message, err: true }); } break;
     case 'od-login': od.login(); break;
@@ -920,6 +958,11 @@ async function onPhoto(file) {
   try { pendingPhoto = await compress(file); }
   catch (e) { pendingPhoto = null; setStatus(`<div class="msg err">${esc(e.message)}</div>`); return; }
   if (!ocr.hasKey()) return;
+  if (!ocr.autoRead()) { setStatus('<button class="btn" type="button" data-act="ocr-read:cheque">Lire la photo avec Claude</button>'); return; }
+  readChequeNow(run);
+}
+async function readChequeNow(run = ++ocrRun) {
+  if (!pendingPhoto) return;
   setStatus('<div class="msg">Lecture du document…</div>');
   try {
     const r = await ocr.readCheque(pendingPhoto);
@@ -929,6 +972,32 @@ async function onPhoto(file) {
   } catch (e) {
     if (run === ocrRun) setStatus(`<div class="msg err">${esc(e.message)}</div>`);
   }
+}
+let pendingTicket = null;
+async function onTicket(file) {
+  const p = $('#d-prev'); p.src = URL.createObjectURL(file); p.hidden = false;
+  const run = ++ocrRun;
+  try { pendingTicket = await compress(file); }
+  catch (e) { pendingTicket = null; setStatus(`<div class="msg err">${esc(e.message)}</div>`); return; }
+  if (!ocr.autoRead()) { setStatus('<button class="btn" type="button" data-act="ocr-read:ticket">Lire le ticket avec Claude</button>'); return; }
+  readTicketNow(run);
+}
+async function readTicketNow(run = ++ocrRun) {
+  if (!pendingTicket) return;
+  setStatus('<div class="msg">Lecture du ticket…</div>');
+  try {
+    const r = await ocr.readTicket(pendingTicket, S.cats.map(c => ({ id: c.id, nom: c.nom })));
+    if (run !== ocrRun || !$('#d-montant')) return;
+    if (!r.lisible) { setStatus(`<div class="msg err">Ticket non reconnu. ${esc(r.remarque || 'Reprenez la photo, bien à plat et nette, ou saisissez les champs.')}</div>`); return; }
+    const filled = [];
+    const set = (id, v, label) => { const el = $(id); if (el && v !== '' && v != null && v !== 0) { el.value = v; el.classList.add('filled'); filled.push(label); } };
+    set('#d-montant', r.montant > 0 ? String(r.montant) : '', 'montant');
+    if (/^\d{4}-\d{2}-\d{2}$/.test(r.date) && parseKey(r.date) <= TODAY) set('#d-date', r.date, 'date');
+    set('#d-note', r.commercant, 'commerçant');
+    const rb = document.querySelector(`form[data-form=depense] input[name=cat][value="${CSS.escape(r.categorie)}"]`); if (rb) { rb.checked = true; filled.push('catégorie (' + cat(r.categorie).nom + ')'); }
+    const conf = { haute: 'Lecture sûre', moyenne: 'Lecture à vérifier', basse: 'Lecture incertaine' }[r.confiance] || 'Lecture à vérifier';
+    setStatus(`<div class="msg ${r.confiance === 'basse' ? 'err' : ''}"><b>${conf}.</b> ${filled.length ? 'Rempli : ' + esc(filled.join(', ')) + '.' : 'Aucun champ lisible.'} Vérifiez avant d’enregistrer.${r.remarque ? '<br>' + esc(r.remarque) : ''}</div>`);
+  } catch (e) { if (run === ocrRun) setStatus(`<div class="msg err">${esc(e.message)}</div>`); }
 }
 function fillEffet(r) {
   const filled = [];
@@ -948,6 +1017,7 @@ function fillEffet(r) {
 }
 function onChange(ev) {
   if (ev.target.id === 'f-photo' && ev.target.files && ev.target.files[0]) onPhoto(ev.target.files[0]);
+  if (ev.target.id === 'd-photo' && ev.target.files && ev.target.files[0]) onTicket(ev.target.files[0]);
   if (ev.target.name === 'type' && ev.target.closest('form[data-form=effet]')) { const n = $('#f-num'); if (n && (n.dataset.auto === '1' || !n.value)) { n.value = nextNumero(ev.target.value); n.dataset.auto = '1'; } }
   if (ev.target.closest && ev.target.closest('form[data-form=simul]')) renderSimul();
   if (ev.target.closest && ev.target.closest('form[data-form=echeancier]')) renderEcheancier();
@@ -961,8 +1031,9 @@ function sheetOcr(msg) {
   const k = ocr.getKey();
   openSheet('Lecture automatique', `<div class="stack" style="gap:12px">
     ${msg ? `<div class="msg ${msg.err ? 'err' : ''}">${esc(msg.text)}</div>` : ''}
-    <p class="note" style="margin:0">Quand vous photographiez un chèque ou une LCN, l’IA Claude lit le montant, l’échéance, le bénéficiaire et le numéro, et remplit le formulaire. La photo est envoyée à Anthropic pour la lecture. Chaque lecture est facturée sur votre compte API, quelques centimes de dirham.</p>
-    ${k ? `<div class="toggle-row"><div><b>Clé enregistrée</b><span class="mono">${esc(k.slice(0, 10))}…${esc(k.slice(-4))}</span></div></div>
+    <p class="note" style="margin:0">Quand vous photographiez un chèque, une LCN ou un ticket de caisse, l’IA Claude lit le montant, la date et les autres champs, et remplit le formulaire. La photo est envoyée à Anthropic pour la lecture. Chaque lecture est facturée sur votre compte API, quelques centimes de dirham.</p>
+    ${k ? `<div class="toggle-row"><div><b>Lire dès la photo</b><span>${ocr.autoRead() ? 'Chaque photo est lue tout de suite' : 'Vous choisissez photo par photo'}</span></div><label class="switch"><input type="checkbox" data-act="ocr-auto" ${ocr.autoRead() ? 'checked' : ''} aria-label="Lire dès la photo"><i></i></label></div>
+      <div class="toggle-row"><div><b>Clé enregistrée</b><span class="mono">${esc(k.slice(0, 10))}…${esc(k.slice(-4))}</span></div></div>
       <div class="btnrow"><button class="btn primary" data-act="ocr-test">Tester la clé</button><button class="btn danger" data-act="ocr-del">Retirer la clé</button></div>`
     : `<form data-form="ocrkey">
       <label class="field"><span>Clé API Claude</span><input id="o-key" name="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…" required></label>
