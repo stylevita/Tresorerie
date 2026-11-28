@@ -558,13 +558,31 @@ function autoReconnect(force) {
   return true;
 }
 
+/* ---------- Mises à jour ---------- */
+// Compare la version en ligne à celle qui tourne ; recharge une fois (si aucune saisie en cours) pour l'installer.
+async function checkUpdate() {
+  if (!navigator.onLine) return;
+  try {
+    const txt = await fetch('./config.js?check=' + Date.now(), { cache: 'no-store' }).then(r => r.text());
+    const m = txt.match(/VERSION = '([^']+)'/);
+    if (!m || m[1] === VERSION) return;
+    const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration();
+    if (reg) await reg.update().catch(() => {});
+    let tried = ''; try { tried = sessionStorage.getItem('update.tried') || ''; } catch { /* */ }
+    if (tried === m[1]) return; // déjà tenté pour cette version : pas de boucle
+    try { sessionStorage.setItem('update.tried', m[1]); } catch { /* */ }
+    if (!root().innerHTML) location.reload();
+    else toast('Nouvelle version disponible : elle s’installera à la prochaine ouverture.');
+  } catch { /* hors connexion */ }
+}
+
 /* ---------- Démarrage ---------- */
 async function start() {
   document.addEventListener('click', onClick);
   document.addEventListener('submit', onSubmit);
   document.addEventListener('change', onChange);
   document.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeSheet(); });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && refreshToday()) render(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (refreshToday()) render(); checkUpdate(); });
 
   let odMsg = null;
   try {
@@ -580,6 +598,7 @@ async function start() {
   catch (e) { $('#view').innerHTML = `<section class="card"><b>Impossible d’ouvrir les données.</b><p class="note">${esc(e.message)}</p></section>`; return; }
   render();
   if (odMsg) { S.ui.tab = 'reglages'; render(); sheetDiag(odMsg); }
+  checkUpdate();
 
   const acc = od.account();
   if (od.isConfigured() && acc) {
