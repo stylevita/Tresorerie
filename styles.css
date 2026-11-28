@@ -281,3 +281,35 @@ form{display:flex;flex-direction:column;gap:14px}
 .mlines{display:flex;flex-direction:column;gap:3px;font-size:13px;color:var(--muted)}
 .mlines i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;vertical-align:0}
 .mlines b{color:var(--ink);font-weight:600}
+/* Actions rapides */
+.itemwrap{display:flex;align-items:center;gap:8px;border-top:1px solid var(--line)}
+.list .itemwrap:first-child{border-top:0}
+.itemwrap .item{border-top:0;flex:1;min-width:0}
+.quick{flex:none;width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:var(--ok-soft);color:var(--ok)}
+.quick svg{width:20px;height:20px}
+.toast .undo{margin-left:10px;color:var(--bg);font-weight:700;text-decoration:underline;text-underline-offset:3px}
+/* Simulateur */
+.hero .simbtn{display:block;width:100%;margin-top:12px;padding:11px 12px;border-radius:12px;background:rgba(255,255,255,.16);color:inherit;font-weight:600;text-align:center}
+.sim{display:flex;flex-direction:column;gap:4px;border-radius:12px;padding:12px;font-size:14px}
+.sim b{font-size:15px}
+.sim.ok{background:var(--ok-soft)} .sim.ok b{color:var(--ok)}
+.sim.no{background:var(--danger-soft)} .sim.no b:first-child{color:var(--danger)}
+/* Échéancier */
+.preview{list-style:none;margin:6px 0 0;padding:0;border:1px solid var(--line);border-radius:12px;max-height:220px;overflow:auto}
+.preview li{display:grid;grid-template-columns:1fr auto auto;gap:10px;padding:8px 12px;border-top:1px solid var(--line);font-size:13.5px}
+.preview li:first-child{border-top:0}
+.preview li span:nth-child(2){color:var(--muted);font-family:var(--f-mono);font-size:12.5px}
+/* Recherche */
+.search input{width:100%;font:inherit;font-size:16px;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:11px 12px}
+/* Mois : solde fin de mois */
+.mfin{font-size:13px;color:var(--muted);border-top:1px dashed var(--line);padding-top:7px}
+.mfin b{color:var(--ink)}
+.mfin.neg,.mfin.neg b{color:var(--danger)}
+.mcard.neg{border-color:var(--danger)}
+.bar .a.over{color:var(--danger)}
+/* Verrouillage */
+.lock{position:fixed;inset:0;z-index:100;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:max(24px,env(safe-area-inset-top,0px)) max(24px,env(safe-area-inset-right,0px)) max(24px,env(safe-area-inset-bottom,0px)) max(24px,env(safe-area-inset-left,0px))}
+.lockbox{width:100%;max-width:340px;display:flex;flex-direction:column;gap:14px;align-items:stretch;text-align:center}
+.lockbox img{align-self:center;border-radius:16px}
+.lockbox h2{font-family:var(--f-display);font-size:20px;margin:0}
+.lockbox form{gap:10px;text-align:left}
