@@ -3,6 +3,7 @@ import { VERSION } from './config.js';
 import * as od from './lib/onedrive.js';
 import * as store from './lib/store.js';
 import { compress } from './lib/photo.js';
+import * as ocr from './lib/ocr.js';
 import {
   nf, money, esc, uid, toNumber, TODAY, refreshToday, D, key, parseKey, diff, fDate, fShort, fMonthShort, fMonth, fRel,
   typeL, freqL, isOpen, occurrences, occKey, upcoming, series, alerts, monthStats
@@ -191,6 +192,7 @@ function vReglages() {
     <button class="row" data-act="recaler"><div><b>Solde bancaire</b><span>Recalé ${fRel(S.compte.recalage)}. Recalez avec votre relevé de temps en temps.</span></div><span class="val num">${money(S.compte.solde)}</span><span class="go">›</span></button>
   </div></section>
   <section class="card"><div class="label" style="margin-bottom:4px">Sauvegarde et export</div><div class="rows">
+    <button class="row" data-act="ocr"><div><b>Lecture automatique des chèques</b><span>${ocr.hasKey() ? 'Active (IA Claude)' : 'Désactivée · ajouter une clé API'}</span></div><span class="go">›</span></button>
     <button class="row" data-act="diag"><div><b>Connexion OneDrive</b><span>${esc(odState)}</span></div><span class="go">›</span></button>
     <div class="row"><div><b>Sauvegarde automatique</b><span>Arrive à l’étape 2</span></div><span class="soon">Bientôt</span></div>
     <div class="row"><div><b>Exporter en Excel</b><span>Arrive à l’étape 4</span></div><span class="soon">Bientôt</span></div>
@@ -288,13 +290,15 @@ function catPicker(sel) { return `<div class="catpick">${S.cats.map(c => `<label
 async function formEffet(id) {
   const e = id ? S.effets.find(x => x.id === id) : null;
   const url = e ? await photoUrl(e.photoId) : null;
+  pendingPhoto = null;
   openSheet(e ? 'Modifier' : 'Nouveau chèque ou LCN', `<form data-form="effet" data-id="${e ? esc(e.id) : ''}">
+    <div class="photo"><img id="f-prev" alt="" ${url ? `src="${url}"` : 'hidden'}><label class="btn ${e ? '' : 'primary'}" for="f-photo">${url ? 'Changer la photo' : 'Photographier le chèque ou la LCN'}</label><input id="f-photo" type="file" accept="image/*" hidden></div>
+    <div id="ocr-status">${e ? '' : (ocr.hasKey() ? '<p class="note" style="margin:0">Les champs seront remplis automatiquement à partir de la photo. Vérifiez-les avant d’enregistrer.</p>' : '<p class="note" style="margin:0">Astuce : activez la lecture automatique dans Réglages pour remplir les champs à partir de la photo.</p>')}</div>
     <div class="seg">${radio('type', 'cheque', 'Chèque', !e || e.type === 'cheque')}${radio('type', 'lcn', 'LCN', e && e.type === 'lcn')}</div>
     <div class="seg">${radio('sens', 'emis', 'Je paie (émis)', !e || e.sens === 'emis')}${radio('sens', 'recu', 'Je reçois', e && e.sens === 'recu')}</div>
     <label class="field amount"><span>Montant (DH)</span><input id="f-montant" name="montant" type="text" inputmode="decimal" placeholder="0" value="${e ? e.montant : ''}" required></label>
     <div class="two"><label class="field"><span>Échéance</span><input id="f-date" name="date" type="date" value="${key(e ? e.date : D(7))}" required></label><label class="field"><span>Numéro</span><input id="f-num" name="numero" inputmode="numeric" placeholder="Facultatif" value="${e ? esc(e.numero || '') : ''}"></label></div>
     <label class="field"><span>Bénéficiaire ou tireur</span><input id="f-tiers" name="tiers" placeholder="Ex. fournisseur, propriétaire…" value="${e ? esc(e.tiers) : ''}" required></label>
-    <div class="photo"><img id="f-prev" alt="" ${url ? `src="${url}"` : 'hidden'}><label class="btn" for="f-photo">${url ? 'Changer la photo' : 'Prendre une photo'}</label><input id="f-photo" type="file" accept="image/*" hidden></div>
     <label class="field"><span>Note</span><input id="f-note" name="note" placeholder="Facultatif" value="${e ? esc(e.note || '') : ''}"></label>
     <button class="btn primary" type="submit">Enregistrer</button>
   </form>`);
@@ -407,6 +411,9 @@ async function onClick(ev) {
     case 'del-dep': { const x = S.deps.find(d => d.id === arg); S.deps = S.deps.filter(d => d.id !== arg); if (!x.espece) { S.compte.solde += x.montant; saveCompte(); } persist(store.remove('depenses', arg)); closeSheet(); render(); toast('Dépense supprimée.'); break; }
     case 'ask-del-cat': confirmBox('Supprimer cette catégorie ?', 'del-cat:' + arg, 'Supprimer'); break;
     case 'del-cat': S.cats = S.cats.filter(c => c.id !== arg); persist(store.remove('categories', arg)); closeSheet(); render(); toast('Catégorie supprimée.'); break;
+    case 'ocr': sheetOcr(); break;
+    case 'ocr-del': ocr.setKey(''); sheetOcr({ text: 'Clé retirée de ce téléphone.' }); render(); break;
+    case 'ocr-test': t.disabled = true; t.textContent = 'Test…'; try { await ocr.testKey(); sheetOcr({ text: 'La clé fonctionne. La lecture automatique est active.' }); } catch (e) { sheetOcr({ text: e.message, err: true }); } break;
     case 'od-login': od.login(); break;
     case 'od-logout': od.logout(); log(true, 'Déconnexion'); sheetDiag(); render(); break;
     case 'od-write': await odWrite(); break;
@@ -427,9 +434,9 @@ async function onSubmit(ev) {
       const e = prev || { id: uid(), statut: 'avenir', creeLe: Date.now() };
       Object.assign(e, { type: fd.get('type'), sens: fd.get('sens'), montant: m, date: parseKey(fd.get('date')), tiers: String(fd.get('tiers')).trim(), numero: String(fd.get('numero') || '').trim(), note: String(fd.get('note') || '').trim() });
       const file = $('#f-photo').files[0];
-      if (file) { const blob = await compress(file); const pid = e.photoId || uid(); await store.savePhoto(pid, blob); if (photoUrls[pid]) { URL.revokeObjectURL(photoUrls[pid]); delete photoUrls[pid]; } e.photoId = pid; }
+      if (file) { const blob = pendingPhoto || await compress(file); pendingPhoto = null; ocrRun++; const pid = e.photoId || uid(); await store.savePhoto(pid, blob); if (photoUrls[pid]) { URL.revokeObjectURL(photoUrls[pid]); delete photoUrls[pid]; } e.photoId = pid; }
       if (!prev) S.effets.push(e);
-      await store.save('effets', e); closeSheet(); render(); toast(prev ? 'Modifié.' : 'Enregistré. ' + (e.sens === 'emis' ? 'À prévoir ' : 'À recevoir ') + fRel(e.date) + '.');
+      await store.save('effets', e); closeSheet(); render(); toast(prev ? 'Modifié.' : 'Enregistré. ' + (e.sens === 'emis' ? 'À prévoir ' : 'À recevoir ') + fRel(e.date).replace(/\.$/, '') + '.');
     }
     if (k === 'recurrent') {
       const m = num('montant'); if (!m) throw new Error('Indiquez un montant.');
@@ -459,6 +466,11 @@ async function onSubmit(ev) {
       await Promise.all([store.save('occurrences', S.occ[f.dataset.k]), store.save('recurrents', r)]);
       closeSheet(); render(); toast('Montant confirmé : ' + money(v) + '. Les prochaines estimations sont ajustées.');
     }
+    if (k === 'ocrkey') {
+      const v = String(fd.get('key') || '').trim();
+      if (!/^sk-ant-/.test(v)) throw new Error('Une clé API Claude commence par « sk-ant- ».');
+      ocr.setKey(v); sheetOcr({ text: 'Clé enregistrée. Touchez « Tester la clé » pour vérifier.' }); render();
+    }
     if (k === 'cat') {
       const id = f.dataset.id; let c;
       if (id === 'new') { c = { id: uid(), nom: String(fd.get('nom')).trim(), c: fd.get('c'), ordre: S.cats.length }; S.cats.push(c); }
@@ -467,10 +479,56 @@ async function onSubmit(ev) {
     }
   } catch (e) { toast(e.message); if (btn) btn.disabled = false; }
 }
-function onChange(ev) {
-  if (ev.target.id === 'f-photo' && ev.target.files && ev.target.files[0]) {
-    const p = $('#f-prev'); p.src = URL.createObjectURL(ev.target.files[0]); p.hidden = false;
+/* ---------- Photo et lecture automatique ---------- */
+let pendingPhoto = null;   // photo compressée en attente d'enregistrement
+let ocrRun = 0;            // ignore une lecture devenue obsolète (nouvelle photo, feuille fermée)
+const setStatus = html => { const s = $('#ocr-status'); if (s) s.innerHTML = html; };
+async function onPhoto(file) {
+  const p = $('#f-prev'); p.src = URL.createObjectURL(file); p.hidden = false;
+  const run = ++ocrRun;
+  try { pendingPhoto = await compress(file); }
+  catch (e) { pendingPhoto = null; setStatus(`<div class="msg err">${esc(e.message)}</div>`); return; }
+  if (!ocr.hasKey()) return;
+  setStatus('<div class="msg">Lecture du document…</div>');
+  try {
+    const r = await ocr.readCheque(pendingPhoto);
+    if (run !== ocrRun || !$('#f-montant')) return;
+    if (!r.lisible) { setStatus(`<div class="msg err">Document non reconnu. ${esc(r.remarque || 'Reprenez la photo, bien à plat et nette, ou saisissez les champs.')}</div>`); return; }
+    fillEffet(r);
+  } catch (e) {
+    if (run === ocrRun) setStatus(`<div class="msg err">${esc(e.message)}</div>`);
   }
+}
+function fillEffet(r) {
+  const filled = [];
+  const set = (id, v, label) => { const el = $(id); if (el && v !== '' && v != null && v !== 0) { el.value = v; el.classList.add('filled'); filled.push(label); } };
+  if (r.type === 'cheque' || r.type === 'lcn') { const rb = document.querySelector(`input[name=type][value=${r.type}]`); if (rb) rb.checked = true; }
+  set('#f-montant', r.montant > 0 ? String(r.montant) : '', 'montant');
+  if (/^\d{4}-\d{2}-\d{2}$/.test(r.date_echeance)) set('#f-date', r.date_echeance, 'échéance');
+  set('#f-num', (r.numero || '').replace(/\D/g, ''), 'numéro');
+  const recu = (document.querySelector('input[name=sens]:checked') || {}).value === 'recu';
+  set('#f-tiers', recu ? (r.tireur || r.beneficiaire) : (r.beneficiaire || r.tireur), 'bénéficiaire');
+  if (r.banque && !$('#f-note').value) set('#f-note', r.banque, 'banque');
+  const conf = { haute: 'Lecture sûre', moyenne: 'Lecture à vérifier', basse: 'Lecture incertaine' }[r.confiance] || 'Lecture à vérifier';
+  setStatus(`<div class="msg ${r.confiance === 'basse' ? 'err' : ''}"><b>${conf}.</b> ${filled.length ? 'Rempli : ' + esc(filled.join(', ')) + '.' : 'Aucun champ lisible.'} Vérifiez avant d’enregistrer.${r.remarque ? '<br>' + esc(r.remarque) : ''}</div>`);
+}
+function onChange(ev) {
+  if (ev.target.id === 'f-photo' && ev.target.files && ev.target.files[0]) onPhoto(ev.target.files[0]);
+  if (ev.target.classList && ev.target.classList.contains('filled')) ev.target.classList.remove('filled');
+}
+function sheetOcr(msg) {
+  const k = ocr.getKey();
+  openSheet('Lecture automatique', `<div class="stack" style="gap:12px">
+    ${msg ? `<div class="msg ${msg.err ? 'err' : ''}">${esc(msg.text)}</div>` : ''}
+    <p class="note" style="margin:0">Quand vous photographiez un chèque ou une LCN, l’IA Claude lit le montant, l’échéance, le bénéficiaire et le numéro, et remplit le formulaire. La photo est envoyée à Anthropic pour la lecture. Chaque lecture est facturée sur votre compte API, quelques centimes de dirham.</p>
+    ${k ? `<div class="toggle-row"><div><b>Clé enregistrée</b><span class="mono">${esc(k.slice(0, 10))}…${esc(k.slice(-4))}</span></div></div>
+      <div class="btnrow"><button class="btn primary" data-act="ocr-test">Tester la clé</button><button class="btn danger" data-act="ocr-del">Retirer la clé</button></div>`
+    : `<form data-form="ocrkey">
+      <label class="field"><span>Clé API Claude</span><input id="o-key" name="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…" required></label>
+      <button class="btn primary" type="submit">Enregistrer la clé</button>
+    </form>
+    <p class="note" style="margin:0">Pour obtenir une clé : sur <span class="mono">platform.claude.com</span>, créez un compte, ajoutez du crédit (Billing), puis créez une clé (API keys). Copiez-la ici. Elle reste sur ce téléphone.</p>`}
+  </div>`);
 }
 
 /* ---------- OneDrive (diagnostic) ---------- */

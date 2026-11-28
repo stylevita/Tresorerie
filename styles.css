@@ -263,3 +263,5 @@ form{display:flex;flex-direction:column;gap:14px}
 .msg{padding:9px 11px;border-radius:9px;background:var(--ok-soft);font-size:13.5px}
 .msg.err{background:var(--danger-soft)}
 .soon{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--info);background:var(--info-soft);border-radius:6px;padding:2px 6px}
+.field input.filled{border-color:var(--accent);background:var(--accent-soft)}
+#ocr-status:empty{display:none}
