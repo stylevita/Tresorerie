@@ -10,7 +10,7 @@ import { buildIcs, rruleFor } from './lib/ics.js';
 import * as lock from './lib/lock.js';
 import {
   nf, money, esc, uid, toNumber, TODAY, refreshToday, D, key, parseKey, diff, fDate, fShort, fMonthShort, fMonth, fRel,
-  typeL, freqL, isOpen, occurrences, occKey, upcoming, series, alerts, monthStats, monthPlan, dueAuto, addDays
+  typeL, freqL, isOpen, occurrences, occKey, upcoming, series, alerts, monthStats, monthPlan, dueAuto, addDays, finInfo, fLong
 } from './lib/core.js';
 
 /* ---------- État ---------- */
@@ -55,7 +55,7 @@ function rowHtml(x) {
   if (x.kind === 'effet' && x.e.statut === 'debite') sub += `<span class="tag ok">${x.e.sens === 'recu' ? 'Encaissé' : 'Débité'}</span>`;
   if (x.passe) sub += `<span class="tag">Passé</span>`;
   if (x.kind === 'effet') { if (x.e.statut === 'reporte') sub += `<span class="tag">Reporté</span>`; sub += `<span>${x.e.sens === 'recu' ? 'Reçu' : 'Émis'}${x.e.numero ? ' · n° ' + esc(x.e.numero) : ''}</span>`; }
-  else sub += `<span>${esc(freqL(x.r))}${x.r.estime ? ' · estimé' : ''}</span>`;
+  else { const f = finInfo(x.r, S.occ); if (f && f.last && key(f.last) === key(d)) sub += `<span class="tag ok">Dernière</span>`; sub += `<span>${esc(freqL(x.r))}${x.r.estime ? ' · estimé' : ''}${f && !f.termine ? ' · jusqu’au ' + esc(fLong(f.last || f.fin)) : ''}</span>`; }
   if (x.ajuste) sub += `<span class="tag">Montant ajusté</span>`;
   const quick = x.kind === 'effet' && isOpen(x.e) && diff(x.e.date, TODAY) <= 3;
   const row = `<button class="item" data-act="${x.kind === 'effet' ? 'effet:' + x.id : 'rec:' + esc(x.id)}">
@@ -162,6 +162,22 @@ function vAccueil() {
   </section>`}`;
 }
 const fD = d => fDate(d).replace(/\.$/, ''); // date en fin de phrase (évite « déc.. »)
+// Récurrents à durée limitée
+const finTxt = r => { const f = finInfo(r, S.occ); return f && !f.termine ? `<span>Jusqu’au ${esc(fLong(f.last || f.fin))} · reste ${f.n}</span>` : ''; };
+const finDl = r => { const f = finInfo(r, S.occ); if (!f) return '<dt>Dernière échéance</dt><dd>Sans date de fin</dd>';
+  return `<dt>Dernière échéance</dt><dd>${f.last ? esc(fLong(f.last)) : esc(fLong(f.fin))}</dd>` + (f.termine ? '<dt>Reste</dt><dd>Terminé</dd>' : `<dt>Reste à ${r.sens === 'sortie' ? 'payer' : 'recevoir'}</dt><dd class="num">${f.n} × ${money(r.montant)} = ${money(f.total)}</dd>`); };
+function finHint() {
+  const f = $('form[data-form=recurrent]'); if (!f) return 'Pour un crédit ou un abonnement qui s’arrête. Laissez vide s’il n’a pas de fin.';
+  const g = n => f.querySelector(`[name=${n}]`), sel = n => f.querySelector(`[name=${n}]:checked`);
+  const fin = g('fin').value, date = g('date').value, m = toNumber(g('montant').value);
+  if (!fin) return 'Pour un crédit ou un abonnement qui s’arrête. Laissez vide s’il n’a pas de fin.';
+  if (!date) return '';
+  const start = parseKey(date), end = parseKey(fin);
+  if (end < start) return 'La dernière échéance doit être après la prochaine date.';
+  const r = { freq: g('freq').value, start, jour: start.getDate(), fin: end };
+  const n = occurrences(r, start, end).length;
+  return `${n} ${sel('sens') && sel('sens').value === 'entree' ? 'versement' : 'prélèvement'}${n > 1 ? 's' : ''} restant${n > 1 ? 's' : ''}` + (m ? ` · total ${money(n * m)}` : '') + '.';
+}
 const viewSeg = () => `<div class="seg" role="group" aria-label="Affichage"><button data-act="echview:mois" aria-pressed="${S.ui.echView === 'mois'}">Par mois</button><button data-act="echview:liste" aria-pressed="${S.ui.echView === 'liste'}">Liste</button></div>`;
 const effetItem = e => ({ kind: 'effet', id: e.id, date: e.date, orig: e.date, late: isOpen(e) && e.date < TODAY, amt: e.sens === 'emis' ? -e.montant : e.montant, label: e.tiers, e });
 const monthName = d => { const s = d.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' }); return s.charAt(0).toUpperCase() + s.slice(1); };
@@ -292,7 +308,7 @@ function vReglages() {
     <button class="row" data-act="cal-all"><div><b>Ajouter les échéances au Calendrier</b><span>Chèques et LCN à venir, avec un rappel la veille</span></div><span class="go">›</span></button>
   </div></section>
   <section class="card"><div class="sechead"><h2 class="h2">Mes récurrents</h2><button class="more" data-act="form:recurrent">Ajouter</button></div><div class="list">
-    ${S.recs.filter(r => r.actif).map(r => { const nx = occurrences(r, TODAY, D(400))[0]; return `<button class="item" data-act="rec:${esc(r.id)}|${nx ? key(nx) : ''}"><span class="catsq" style="background:${esc(cat(r.cat).c)}">${esc(r.libelle.charAt(0))}</span><span class="imain"><span class="ilabel">${esc(r.libelle)}</span><span class="isub"><span>${esc(freqL(r))}${r.estime ? ' · estimé' : ''}</span></span></span><span class="iamt num ${r.sens === 'sortie' ? 'out' : 'in'}">${money(r.sens === 'sortie' ? -r.montant : r.montant, true)}</span></button>`; }).join('') || '<div class="empty">Aucun récurrent. Ajoutez crédit, loyer, abonnements, factures…</div>'}
+    ${S.recs.filter(r => r.actif).map(r => { const nx = occurrences(r, TODAY, D(400))[0]; return `<button class="item" data-act="rec:${esc(r.id)}|${nx ? key(nx) : ''}"><span class="catsq" style="background:${esc(cat(r.cat).c)}">${esc(r.libelle.charAt(0))}</span><span class="imain"><span class="ilabel">${esc(r.libelle)}</span><span class="isub"><span>${esc(freqL(r))}${r.estime ? ' · estimé' : ''}</span>${finTxt(r)}</span></span><span class="iamt num ${r.sens === 'sortie' ? 'out' : 'in'}">${money(r.sens === 'sortie' ? -r.montant : r.montant, true)}</span></button>`; }).join('') || '<div class="empty">Aucun récurrent. Ajoutez crédit, loyer, abonnements, factures…</div>'}
   </div></section>
   <section class="card"><div class="sechead"><h2 class="h2">Catégories</h2><button class="more" data-act="cat:new">Ajouter</button></div>
     <div class="catgrid">${S.cats.map(c => `<button class="catchip" data-act="cat:${esc(c.id)}"><i style="background:${esc(c.c)}"></i>${esc(c.nom)}</button>`).join('')}</div>
@@ -357,6 +373,7 @@ function sheetRec(k) {
       <dt>Catégorie</dt><dd>${esc(cat(r.cat).nom)}</dd>
       ${d ? `<dt>${past ? 'Prélèvement' : 'Prochaine fois'}</dt><dd>${fDate(d)} (${fRel(d)})</dd>` : ''}
       <dt>Sens</dt><dd>${r.sens === 'sortie' ? 'Sortie' : 'Entrée'}</dd>
+      ${finDl(r)}
       <dt>Automatique</dt><dd>${r.auto === false ? 'Non' : 'Oui, appliqué le jour venu'}</dd>
       ${conf && conf.montant != null && conf.statut !== 'debite' ? `<dt>Ce mois-ci</dt><dd class="num">${money(conf.montant)} (ajusté)</dd>` : ''}
       ${conf && conf.statut === 'debite' ? `<dt>Statut</dt><dd>${r.sens === 'sortie' ? 'Prélevé' : 'Reçu'} ${money(conf.montant != null ? conf.montant : r.montant)}${conf.auto ? ' (automatique)' : ''}</dd>` : ''}
@@ -427,6 +444,8 @@ function formRecurrent(id) {
     <div class="seg">${radio('estime', '0', 'Montant fixe', !r || !r.estime)}${radio('estime', '1', 'Montant estimé', r && r.estime)}</div>
     <div class="two"><label class="field"><span>Fréquence</span><select id="r-freq" name="freq">${Object.entries({ mensuel: 'Chaque mois', hebdo: 'Chaque semaine', trimestriel: 'Tous les 3 mois', annuel: 'Chaque année' }).map(([v, l]) => `<option value="${v}" ${r && r.freq === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <label class="field"><span>Prochaine date</span><input id="r-date" name="date" type="date" value="${key(nx)}" required></label></div>
+    <label class="field"><span>Dernière échéance (facultatif)</span><input id="r-fin" name="fin" type="date" value="${r && r.fin ? key(r.fin) : ''}"></label>
+    <p class="note" id="r-fin-info" style="margin:-4px 0 0">${finHint()}</p>
     <div class="toggle-row"><div><b>Automatique</b><span>Prélevé (ou crédité) sur la banque tout seul le jour venu</span></div><label class="switch"><input type="checkbox" id="r-auto" name="auto" ${!r || r.auto !== false ? 'checked' : ''} aria-label="Automatique"><i></i></label></div>
     <div class="field"><span>Catégorie</span>${catPicker(r ? r.cat : 'abo')}</div>
     <button class="btn primary" type="submit">Enregistrer</button>
@@ -531,6 +550,7 @@ async function applyAuto() {
   }
   S.compte.autoDepuis = TODAY;
   await store.save('meta', { id: 'compte', ...S.compte });
+  for (const r of S.recs.filter(r => r.actif && r.fin && r.fin < TODAY)) { r.actif = false; await store.save('recurrents', r); }
   if (due.length) {
     const out = due.filter(x => x.r.sens === 'sortie').reduce((t, x) => t + x.montant, 0), inn = due.filter(x => x.r.sens === 'entree').reduce((t, x) => t + x.montant, 0);
     toast(`${due.length} opération(s) automatique(s) appliquée(s)` + (out ? ` · prélevé ${money(out)}` : '') + (inn ? ` · reçu ${money(inn)}` : '') + '.');
@@ -812,7 +832,10 @@ async function onSubmit(ev) {
       const d = parseKey(fd.get('date'));
       const id = f.dataset.id; const prev = id ? S.recs.find(x => x.id === id) : null;
       const r = prev || { id: uid(), actif: true, creeLe: Date.now() };
-      Object.assign(r, { libelle: String(fd.get('libelle')).trim(), cat: fd.get('cat') || 'div', montant: m, sens: fd.get('sens'), freq: fd.get('freq'), jour: d.getDate(), start: d, estime: fd.get('estime') === '1', auto: !!fd.get('auto') });
+      const fin = fd.get('fin') ? parseKey(fd.get('fin')) : null;
+      if (fin && fin < d) throw new Error('La dernière échéance doit être après la prochaine date.');
+      Object.assign(r, { libelle: String(fd.get('libelle')).trim(), cat: fd.get('cat') || 'div', montant: m, sens: fd.get('sens'), freq: fd.get('freq'), jour: d.getDate(), start: d, fin, estime: fd.get('estime') === '1', auto: !!fd.get('auto') });
+      r.actif = !fin || fin >= TODAY;
       if (!prev) S.recs.push(r);
       await store.save('recurrents', r); closeSheet(); render(); toast(prev ? 'Récurrent modifié.' : 'Récurrent ajouté. Il apparaît dans vos échéances.');
     }
@@ -1039,6 +1062,7 @@ async function start() {
     if (t.id === 'q') { S.ui.q = t.value; renderSearch(); }
     if (t.id === 'f-num') { delete t.dataset.auto; const h = $('#num-hint'); if (h) h.remove(); }
     if (t.id === 'e-num') t.dataset.touched = '1';
+    if (t.closest && t.closest('form[data-form=recurrent]')) { const h = $('#r-fin-info'); if (h) h.textContent = finHint(); }
     if (t.closest && t.closest('form[data-form=simul]')) renderSimul();
     if (t.closest && t.closest('form[data-form=echeancier]')) renderEcheancier();
   });

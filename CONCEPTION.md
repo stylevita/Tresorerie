@@ -169,3 +169,4 @@ Choix : **aucune étape de compilation**. Le code est du JavaScript moderne serv
 | 2 — Sauvegarde OneDrive automatique, restauration, fichier de secours | ✅ |
 | 4 — Export Excel, rappels Calendrier | ✅ (Calendrier à confirmer sur iPhone) |
 | Améliorations (prélèvements automatiques, simulateur, échéancier, solde fin de mois, doublons, numéro suivant, actions rapides, montant d’un mois, recherche, budgets, verrouillage) | ✅ v0.8.0 |
+| Dernière échéance des récurrents (crédits, abonnements) : reste à payer, alerte de fin, fin automatique, Calendrier jusqu’à la fin | ✅ |
