@@ -20,6 +20,7 @@ Maquette cliquable : https://claude.ai/artifact/J67ZvXHaSkvssiZSQoajW8 (fichier 
 | Dépenses quotidiennes | **Déduites du solde** par défaut ; case « payé en espèces » pour les exclure |
 | Sauvegarde | **Automatique sur OneDrive** (connexion Microsoft) + sauvegarde manuelle de secours |
 | Export | Excel (.xlsx) |
+| Lecture des chèques | **IA Claude** (`claude-opus-5-5`, vision + JSON structuré) à la prise de photo ; clé API saisie dans Réglages, stockée sur le téléphone ; l'utilisateur vérifie avant d'enregistrer |
 | Priorité | Simplicité : 4 onglets, ajout en 3 taps maximum |
 
 ---
