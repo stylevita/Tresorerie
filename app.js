@@ -674,6 +674,7 @@ function sheetLock(msg) {
     ${msg ? `<div class="msg ${msg.err ? 'err' : ''}">${esc(msg.text)}</div>` : ''}
     <p class="note" style="margin:0">L’appli demande Face ID (ou votre code) à l’ouverture et après une minute en arrière-plan. Le code sert aussi de secours si Face ID ne marche pas : notez-le.</p>
     ${on ? `<div class="toggle-row"><div><b>Verrouillage actif</b><span>${lock.hasBiometric() ? 'Face ID et code' : 'Code uniquement'}</span></div></div>
+      ${lock.hasBiometric() ? '' : '<button class="btn primary" data-act="lock-bio">Activer Face ID</button>'}
       <form data-form="lock-off"><label class="field"><span>Code actuel, pour désactiver</span><input id="lk-off" name="pin" type="password" inputmode="numeric" autocomplete="off" required></label><button class="btn danger" type="submit">Désactiver le verrouillage</button></form>`
     : `<form data-form="lock-on">
       <label class="field"><span>Choisissez un code (4 à 8 chiffres)</span><input id="lk-1" name="pin" type="password" inputmode="numeric" autocomplete="off" pattern="[0-9]{4,8}" required></label>
@@ -728,7 +729,8 @@ async function onClick(ev) {
     case 'form': { const j = arg.indexOf(':'); const f = j < 0 ? arg : arg.slice(0, j), id = j < 0 ? null : arg.slice(j + 1); ({ effet: formEffet, recurrent: formRecurrent, depense: formDepense, echeancier: formEcheancier })[f](id); break; }
     case 'simul': sheetSimul(); break;
     case 'lock': sheetLock(); break;
-    case 'unlock-bio': try { await lock.unlockBiometric(); hideLock(); } catch (e) { showLock('Face ID n’a pas abouti. Réessayez ou utilisez le code.'); } break;
+    case 'unlock-bio': lock.unlockBiometric().then(() => hideLock()).catch(e => showLock('Face ID n’a pas abouti. Réessayez ou utilisez le code. (' + (e && e.name || 'Erreur') + ')')); break;
+    case 'lock-bio': { const p = lock.addBiometric(); t.disabled = true; t.textContent = 'Face ID…'; const r = await p; render(); sheetLock(r.biometric ? { text: 'Face ID activé.' } : { text: r.error, err: true }); break; }
     case 'simul-create': { const v = simulValues(); formEffet(null, v.date, { montant: v.montant, type: v.type }); break; }
     case 'dup-ok': { const f = t.closest('form'); f.dataset.dupok = '1'; f.requestSubmit(); break; }
     case 'search-clear': S.ui.q = ''; render(); break;
