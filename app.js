@@ -28,6 +28,7 @@ function allAlerts() {
   else if (BS.lastOk && Date.now() - BS.lastOk > 3 * 86400000) A.push({ lvl: 'info', ic: '↑', t: 'Dernière sauvegarde ' + ago(BS.lastOk), s: 'Ouvrez l’appli avec internet pour sauvegarder.', act: 'backup' });
   return A;
 }
+const esp = () => (S.compte && S.compte.especes) || 0; // espèces (0 pour les données d'avant cette fonction)
 const cat = id => S.cats.find(c => c.id === id) || S.cats.find(c => c.id === 'div') || { id: 'div', nom: 'Divers', c: '#718096' };
 const $ = s => document.querySelector(s);
 const persist = p => p.catch(e => toast('Erreur d’enregistrement : ' + e.message));
@@ -94,7 +95,8 @@ function vBienvenue() {
     <h2 class="h2">Bienvenue</h2>
     <p>Pour commencer, saisissez le solde actuel de votre compte bancaire, tel qu’il apparaît dans votre appli bancaire. Toutes les prévisions partiront de ce montant.</p>
     <form data-form="recaler">
-      <label class="field amount"><span>Solde actuel (DH)</span><input id="s-solde" name="solde" type="text" inputmode="decimal" placeholder="0" required></label>
+      <label class="field amount"><span>Solde bancaire (DH)</span><input id="s-solde" name="solde" type="text" inputmode="decimal" placeholder="0" required></label>
+      <label class="field amount"><span>Espèces disponibles (DH)</span><input id="s-esp" name="especes" type="text" inputmode="decimal" placeholder="0"></label>
       <button class="btn primary" type="submit">Commencer</button>
     </form>
     <p>Ensuite, ajoutez vos chèques et LCN à venir avec le bouton <b>+</b>, puis vos charges fixes (crédit, abonnements, factures).</p>
@@ -121,12 +123,13 @@ function vAccueil() {
   const empty = !S.effets.length && !S.recs.length;
   return `
   <section class="hero">
-    <div class="label">Solde actuel</div>
-    <div class="big num">${nf.format(S.compte.solde)}<small>DH</small></div>
-    <div class="meta"><span>Recalé ${fRel(S.compte.recalage)}</span>·<button data-act="recaler">Recaler</button></div>
+    <div class="label">Solde total</div>
+    <div class="big num">${nf.format(S.compte.solde + esp())}<small>DH</small></div>
+    <div class="pots"><span>Banque <b class="num">${money(S.compte.solde)}</b></span><span>Espèces <b class="num">${money(esp())}</b></span></div>
+    <div class="meta"><span>Recalé ${fRel(S.compte.recalage)}</span>·<button data-act="recaler">Recaler</button>·<button data-act="mouvement">Dépôt / retrait</button></div>
     <div class="split">
-      <div><span>Prévu dans 7 jours</span><b class="num ${p7 < 0 ? 'neg' : ''}">${money(p7)}</b></div>
-      <div><span>Prévu fin ${eom.toLocaleDateString('fr-FR', { month: 'long' })}</span><b class="num ${pE < 0 ? 'neg' : ''}">${money(pE)}</b></div>
+      <div><span>Banque dans 7 jours</span><b class="num ${p7 < 0 ? 'neg' : ''}">${money(p7)}</b></div>
+      <div><span>Banque fin ${eom.toLocaleDateString('fr-FR', { month: 'long' })}</span><b class="num ${pE < 0 ? 'neg' : ''}">${money(pE)}</b></div>
     </div>
   </section>
   ${empty ? `<section class="card welcome"><h2 class="h2">Ajoutez vos premières échéances</h2><p>Touchez <b>+</b> pour saisir un chèque, une LCN ou une charge récurrente. Elles apparaîtront ici avec le total à prévoir.</p><button class="btn primary" data-act="ajouter">Ajouter</button></section>` : ''}
@@ -145,7 +148,7 @@ function vAccueil() {
     <div class="list">${L.length ? L.map(rowHtml).join('') : `<div class="empty">Aucune échéance ${pLabel}.</div>`}</div>
   </section>
   <section class="card chart" id="chart">
-    <div class="sechead"><h2 class="h2">Solde prévu sur 30 jours</h2></div>
+    <div class="sechead"><h2 class="h2">Solde bancaire prévu sur 30 jours</h2></div>
     ${chartSvg(pts)}
     <div class="legend"><span><i style="background:var(--accent)"></i>Solde prévu</span><span><i style="background:var(--danger)"></i>Sous zéro : provision à prévoir</span></div>
   </section>`}`;
@@ -213,7 +216,9 @@ function vReglages() {
   const acc = od.account();
   return `
   <section class="card"><div class="label" style="margin-bottom:4px">Compte</div><div class="rows">
-    <button class="row" data-act="recaler"><div><b>Solde bancaire</b><span>Recalé ${fRel(S.compte.recalage)}. Recalez avec votre relevé de temps en temps.</span></div><span class="val num">${money(S.compte.solde)}</span><span class="go">›</span></button>
+    <button class="row" data-act="recaler"><div><b>Banque</b><span>Recalé ${fRel(S.compte.recalage)}. Recalez avec votre relevé de temps en temps.</span></div><span class="val num">${money(S.compte.solde)}</span><span class="go">›</span></button>
+    <button class="row" data-act="recaler"><div><b>Espèces</b><span>Recalé ${fRel(S.compte.recalageEsp || S.compte.recalage)}. Comptez votre liquide de temps en temps.</span></div><span class="val num">${money(esp())}</span><span class="go">›</span></button>
+    <button class="row" data-act="mouvement"><div><b>Dépôt / retrait</b><span>Déposer des espèces à la banque ou retirer au guichet</span></div><span class="go">›</span></button>
   </div></section>
   <section class="card"><div class="label" style="margin-bottom:4px">Sauvegarde et export</div><div class="rows">
     <button class="row" data-act="ocr"><div><b>Lecture automatique des chèques</b><span>${ocr.hasKey() ? 'Active (IA Claude)' : 'Désactivée · ajouter une clé API'}</span></div><span class="go">›</span></button>
@@ -348,14 +353,23 @@ function formDepense() {
     <label class="field amount"><span>Montant (DH)</span><input id="d-montant" name="montant" type="text" inputmode="decimal" placeholder="0" required></label>
     <div class="field"><span>Catégorie</span>${catPicker('alim')}</div>
     <div class="two"><label class="field"><span>Date</span><input id="d-date" name="date" type="date" value="${key(TODAY)}" required></label><label class="field"><span>Note</span><input id="d-note" name="note" placeholder="Facultatif"></label></div>
-    <div class="toggle-row"><div><b>Payé en espèces</b><span>Ne sera pas déduit du solde bancaire</span></div><label class="switch"><input type="checkbox" id="d-esp" name="espece" aria-label="Payé en espèces"><i></i></label></div>
+    <div class="toggle-row"><div><b>Payé en espèces</b><span>Déduit de vos espèces au lieu du compte bancaire</span></div><label class="switch"><input type="checkbox" id="d-esp" name="espece" aria-label="Payé en espèces"><i></i></label></div>
     <button class="btn primary" type="submit">Enregistrer</button>
   </form>`);
 }
 function sheetRecaler() {
-  openSheet('Recaler le solde', `<form data-form="recaler">
-    <p class="note" style="margin:0">Saisissez le solde affiché par votre banque aujourd’hui. Les prévisions repartiront de ce montant.</p>
-    <label class="field amount"><span>Solde réel (DH)</span><input id="s-solde" name="solde" type="text" inputmode="decimal" value="${S.compte.solde}" required></label>
+  openSheet('Recaler les soldes', `<form data-form="recaler">
+    <p class="note" style="margin:0">Saisissez le solde affiché par votre banque aujourd’hui et le liquide que vous avez en main. Les prévisions repartiront de ces montants.</p>
+    <label class="field amount"><span>Banque (DH)</span><input id="s-solde" name="solde" type="text" inputmode="decimal" value="${S.compte.solde}" required></label>
+    <label class="field amount"><span>Espèces (DH)</span><input id="s-esp" name="especes" type="text" inputmode="decimal" value="${esp()}" required></label>
+    <button class="btn primary" type="submit">Enregistrer</button>
+  </form>`);
+}
+function sheetMouvement() {
+  openSheet('Dépôt / retrait', `<form data-form="mouvement">
+    <div class="seg">${radio('sens', 'depot', 'Déposer à la banque', true)}${radio('sens', 'retrait', 'Retirer au guichet', false)}</div>
+    <label class="field amount"><span>Montant (DH)</span><input id="m-montant" name="montant" type="text" inputmode="decimal" placeholder="0" required></label>
+    <p class="note" style="margin:0">Banque : ${money(S.compte.solde)} · Espèces : ${money(esp())}. L’argent passe de l’un à l’autre : le total ne change pas.</p>
     <button class="btn primary" type="submit">Enregistrer</button>
   </form>`);
 }
@@ -486,8 +500,9 @@ async function onClick(ev) {
     case 'recdebite': { const rid = arg.split('|')[0]; const r = S.recs.find(x => x.id === rid); S.occ[arg] = { id: arg, statut: 'debite', montant: r.montant }; S.compte.solde += sensAmt(r.sens, r.montant); persist(store.save('occurrences', S.occ[arg])); saveCompte(); closeSheet(); render(); toast(r.libelle + ' : ' + money(r.montant) + (r.sens === 'sortie' ? ' prélevé.' : ' reçu.') + ' Solde mis à jour.'); break; }
     case 'ask-stop-rec': confirmBox('Arrêter ce récurrent ? Il disparaît des prévisions. Les statistiques des mois passés le gardent.', 'stop-rec:' + arg, 'Arrêter'); break;
     case 'stop-rec': { const r = S.recs.find(x => x.id === arg); r.fin = addDaysSafe(TODAY, -1); r.actif = false; persist(store.save('recurrents', r)); closeSheet(); render(); toast(r.libelle + ' arrêté.'); break; }
-    case 'ask-del-dep': confirmBox('Supprimer cette dépense ?' + (S.deps.find(d => d.id === arg)?.espece ? '' : ' Le montant sera rajouté au solde.'), 'del-dep:' + arg, 'Supprimer'); break;
-    case 'del-dep': { const x = S.deps.find(d => d.id === arg); S.deps = S.deps.filter(d => d.id !== arg); if (!x.espece) { S.compte.solde += x.montant; saveCompte(); } persist(store.remove('depenses', arg)); closeSheet(); render(); toast('Dépense supprimée.'); break; }
+    case 'ask-del-dep': confirmBox('Supprimer cette dépense ? Le montant sera rajouté ' + (S.deps.find(d => d.id === arg)?.espece ? 'à vos espèces.' : 'à la banque.'), 'del-dep:' + arg, 'Supprimer'); break;
+    case 'del-dep': { const x = S.deps.find(d => d.id === arg); S.deps = S.deps.filter(d => d.id !== arg); if (x.espece) S.compte.especes = esp() + x.montant; else S.compte.solde += x.montant; saveCompte(); persist(store.remove('depenses', arg)); closeSheet(); render(); toast('Dépense supprimée.'); break; }
+    case 'mouvement': sheetMouvement(); break;
     case 'ask-del-cat': confirmBox('Supprimer cette catégorie ?', 'del-cat:' + arg, 'Supprimer'); break;
     case 'del-cat': S.cats = S.cats.filter(c => c.id !== arg); persist(store.remove('categories', arg)); closeSheet(); render(); toast('Catégorie supprimée.'); break;
     case 'ocr': sheetOcr(); break;
@@ -534,13 +549,22 @@ async function onSubmit(ev) {
       const m = num('montant'); if (!m) throw new Error('Indiquez un montant.');
       const esp = !!fd.get('espece');
       const x = { id: uid(), date: parseKey(fd.get('date')), cat: fd.get('cat') || 'div', montant: m, note: String(fd.get('note') || '').trim(), espece: esp, creeLe: Date.now() };
-      S.deps.push(x); if (!esp) { S.compte.solde -= m; saveCompte(); }
-      await store.save('depenses', x); closeSheet(); render(); toast('Dépense ajoutée : ' + money(m) + (esp ? ' en espèces.' : '. Déduite du solde.'));
+      S.deps.push(x); if (esp) S.compte.especes = (S.compte.especes || 0) - m; else S.compte.solde -= m; saveCompte();
+      await store.save('depenses', x); closeSheet(); render(); toast('Dépense ajoutée : ' + money(m) + (esp ? '. Déduite des espèces.' : '. Déduite de la banque.'));
     }
     if (k === 'recaler') {
       const first = !S.compte;
-      S.compte = { ...(S.compte || { creeLe: Date.now() }), solde: toNumber(fd.get('solde')), recalage: TODAY };
-      await store.save('meta', { id: 'compte', ...S.compte }); closeSheet(); render(); toast(first ? 'C’est parti. Ajoutez vos échéances avec +.' : 'Solde recalé. Les prévisions sont à jour.');
+      const prevEsp = first ? null : esp(), newEsp = toNumber(fd.get('especes'));
+      S.compte = { ...(S.compte || { creeLe: Date.now() }), solde: toNumber(fd.get('solde')), especes: newEsp, recalage: TODAY };
+      if (first || newEsp !== prevEsp) S.compte.recalageEsp = TODAY;
+      await store.save('meta', { id: 'compte', ...S.compte }); closeSheet(); render(); toast(first ? 'C’est parti. Ajoutez vos échéances avec +.' : 'Soldes recalés. Les prévisions sont à jour.');
+    }
+    if (k === 'mouvement') {
+      const m = num('montant'); if (!m) throw new Error('Indiquez un montant.');
+      const depot = fd.get('sens') === 'depot';
+      S.compte.solde += depot ? m : -m; S.compte.especes = esp() + (depot ? -m : m);
+      await store.save('meta', { id: 'compte', ...S.compte }); closeSheet(); render();
+      toast((depot ? 'Dépôt de ' : 'Retrait de ') + money(m) + '. Banque : ' + money(S.compte.solde) + ' · Espèces : ' + money(esp()) + '.');
     }
     if (k === 'reporter') { const e = S.effets.find(x => x.id === f.dataset.id); e.date = parseKey(fd.get('date')); e.statut = 'reporte'; await store.save('effets', e); closeSheet(); render(); toast('Reporté au ' + fDate(e.date) + '.'); }
     if (k === 'confirm') {
@@ -636,8 +660,8 @@ function excelFile() {
   const sheets = [
     { name: 'Échéances', columns: [{ title: 'Type', width: 9 }, { title: 'Sens', width: 9 }, { title: 'Bénéficiaire / tireur', width: 30 }, { title: 'Numéro', width: 12 }, { title: 'Montant (DH)', type: 'number', width: 14 }, { title: 'Échéance', type: 'date', width: 12 }, { title: 'Statut', width: 16 }, { title: 'Date du statut', type: 'date', width: 14 }, { title: 'Note', width: 30 }],
       rows: effets.map(e => [typeL(e), e.sens === 'emis' ? 'Émis' : 'Reçu', e.tiers, e.numero || '', e.montant, e.date, st[e.statut], e.dateStatut || '', e.note || '']) },
-    { name: 'Prévisions 90 jours', columns: [{ title: 'Date', type: 'date', width: 12 }, { title: 'Libellé', width: 30 }, { title: 'Type', width: 12 }, { title: 'Montant (DH)', type: 'number', width: 14 }, { title: 'Solde prévu (DH)', type: 'number', width: 16 }],
-      rows: [[TODAY, 'Solde actuel', '', '', S.compte.solde], ...prev.map(x => { bal += x.amt; return [x.date, x.label + (x.late ? ' (en retard)' : ''), x.kind === 'rec' ? 'Récurrent' : typeL(x.e), x.amt, bal]; })] },
+    { name: 'Prévisions 90 jours', columns: [{ title: 'Date', type: 'date', width: 12 }, { title: 'Libellé', width: 30 }, { title: 'Type', width: 12 }, { title: 'Montant (DH)', type: 'number', width: 14 }, { title: 'Solde bancaire prévu (DH)', type: 'number', width: 22 }],
+      rows: [[TODAY, 'Solde bancaire actuel (espèces : ' + nf.format(esp()) + ' DH)', '', '', S.compte.solde], ...prev.map(x => { bal += x.amt; return [x.date, x.label + (x.late ? ' (en retard)' : ''), x.kind === 'rec' ? 'Récurrent' : typeL(x.e), x.amt, bal]; })] },
     { name: 'Récurrents', columns: [{ title: 'Libellé', width: 26 }, { title: 'Catégorie', width: 20 }, { title: 'Sens', width: 9 }, { title: 'Montant (DH)', type: 'number', width: 14 }, { title: 'Montant estimé', width: 14 }, { title: 'Fréquence', width: 16 }, { title: 'Jour', width: 6 }, { title: 'Première date', type: 'date', width: 14 }, { title: 'Fin', type: 'date', width: 12 }, { title: 'Actif', width: 7 }],
       rows: S.recs.map(r => [r.libelle, cat(r.cat).nom, r.sens === 'sortie' ? 'Sortie' : 'Entrée', r.montant, r.estime ? 'Oui' : 'Non', { hebdo: 'Chaque semaine', mensuel: 'Chaque mois', trimestriel: 'Tous les 3 mois', annuel: 'Chaque année' }[r.freq], r.jour, r.start, r.fin || '', r.actif ? 'Oui' : 'Non']) },
     { name: 'Dépenses', columns: [{ title: 'Date', type: 'date', width: 12 }, { title: 'Catégorie', width: 22 }, { title: 'Note', width: 30 }, { title: 'Montant (DH)', type: 'number', width: 14 }, { title: 'Espèces', width: 9 }],

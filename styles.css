@@ -267,3 +267,6 @@ form{display:flex;flex-direction:column;gap:14px}
 .soon{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--info);background:var(--info-soft);border-radius:6px;padding:2px 6px}
 .field input.filled{border-color:var(--accent);background:var(--accent-soft)}
 #ocr-status:empty{display:none}
+.hero .pots{display:flex;gap:14px;flex-wrap:wrap;font-size:13.5px;opacity:.92;margin-bottom:6px}
+.hero .pots b{font-weight:600}
+.hero .meta button+button{margin-left:0}
