@@ -186,6 +186,8 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 /* Boutons */
 .btn{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;padding:13px 16px;border-radius:12px;font-weight:600;font-size:15px;background:var(--surface-2);border:1px solid var(--line);text-align:center}
 .btn.primary{background:var(--accent);color:var(--accent-ink);border-color:transparent}
+a.btn{text-decoration:none;color:var(--ink)}
+a.btn.primary{color:var(--accent-ink)}
 .btn.danger{color:var(--danger)}
 .btnrow{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 

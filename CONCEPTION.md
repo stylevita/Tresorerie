@@ -128,8 +128,8 @@ Choix : **aucune étape de compilation**. Le code est du JavaScript moderne serv
 | PWA (hors connexion, icône, plein écran) | `manifest.webmanifest` + `sw.js` écrits à la main |
 | Stockage local | IndexedDB (`lib/db.js`) |
 | Connexion OneDrive | OAuth 2.0 + PKCE écrit à la main (`lib/onedrive.js`) + Microsoft Graph |
-| Export Excel | SheetJS (fichier copié dans `vendor/`) |
-| Rappels Calendrier | Génération de fichiers .ics (alarme la veille à 9 h) |
+| Export Excel | Générateur .xlsx maison (`lib/xlsx.js`, sans bibliothèque) |
+| Rappels Calendrier | Fichiers .ics (`lib/ics.js`), alarme la veille à 9 h, récurrents en événements répétés |
 | Hébergement | GitHub Pages, publié depuis la branche `main` |
 
 **Limite connue** : pour une appli web, Microsoft limite le jeton de renouvellement à 24 h. Au-delà, l'appli fait un aller-retour discret chez Microsoft (sans saisie si la session « Rester connecté » est ouverte). L'étape 0 vérifie que ça marche sur l'iPhone.
@@ -157,3 +157,14 @@ Choix : **aucune étape de compilation**. Le code est du JavaScript moderne serv
 | 2 | Sauvegarde OneDrive automatique + restauration + sauvegarde manuelle | Données protégées |
 | 3 | Dépenses, catégories, statistiques du mois | Comprendre ses dépenses |
 | 4 | Export Excel, rappels Calendrier (.ics), finitions | Version complète |
+
+
+## 10. État d'avancement (28/11/2026)
+
+| Étape | État |
+|---|---|
+| 0 — Squelette + test OneDrive | ✅ |
+| 1 — Chèques/LCN, récurrents, solde, alertes, dépenses | ✅ |
+| Lecture automatique des chèques (IA Claude) | ✅ |
+| 2 — Sauvegarde OneDrive automatique, restauration, fichier de secours | ✅ |
+| 4 — Export Excel, rappels Calendrier | ✅ (Calendrier à confirmer sur iPhone) |

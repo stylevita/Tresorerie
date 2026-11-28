@@ -5,6 +5,8 @@ import * as store from './lib/store.js';
 import { compress } from './lib/photo.js';
 import * as ocr from './lib/ocr.js';
 import * as backup from './lib/backup.js';
+import { buildXlsx } from './lib/xlsx.js';
+import { buildIcs, rruleFor } from './lib/ics.js';
 import {
   nf, money, esc, uid, toNumber, TODAY, refreshToday, D, key, parseKey, diff, fDate, fShort, fMonthShort, fMonth, fRel,
   typeL, freqL, isOpen, occurrences, occKey, upcoming, series, alerts, monthStats
@@ -216,7 +218,8 @@ function vReglages() {
   <section class="card"><div class="label" style="margin-bottom:4px">Sauvegarde et export</div><div class="rows">
     <button class="row" data-act="ocr"><div><b>Lecture automatique des chèques</b><span>${ocr.hasKey() ? 'Active (IA Claude)' : 'Désactivée · ajouter une clé API'}</span></div><span class="go">›</span></button>
     <button class="row" data-act="backup"><div><b>Sauvegarde OneDrive</b><span class="${odConnected() && !BS.conflict && !BS.lastError ? '' : 'warnt'}">${esc(backupLine())}</span></div><span class="go">›</span></button>
-    <div class="row"><div><b>Exporter en Excel</b><span>Arrive à l’étape 4</span></div><span class="soon">Bientôt</span></div>
+    <button class="row" data-act="xlsx"><div><b>Exporter en Excel</b><span>Échéances, prévisions, récurrents, dépenses et synthèse mensuelle</span></div><span class="go">›</span></button>
+    <button class="row" data-act="cal-all"><div><b>Ajouter les échéances au Calendrier</b><span>Chèques et LCN à venir, avec un rappel la veille</span></div><span class="go">›</span></button>
   </div></section>
   <section class="card"><div class="sechead"><h2 class="h2">Mes récurrents</h2><button class="more" data-act="form:recurrent">Ajouter</button></div><div class="list">
     ${S.recs.filter(r => r.actif).map(r => { const nx = occurrences(r, TODAY, D(400))[0]; return `<button class="item" data-act="rec:${esc(r.id)}|${nx ? key(nx) : ''}"><span class="catsq" style="background:${esc(cat(r.cat).c)}">${esc(r.libelle.charAt(0))}</span><span class="imain"><span class="ilabel">${esc(r.libelle)}</span><span class="isub"><span>${esc(freqL(r))}${r.estime ? ' · estimé' : ''}</span></span></span><span class="iamt num ${r.sens === 'sortie' ? 'out' : 'in'}">${money(r.sens === 'sortie' ? -r.montant : r.montant, true)}</span></button>`; }).join('') || '<div class="empty">Aucun récurrent. Ajoutez crédit, loyer, abonnements, factures…</div>'}
@@ -266,6 +269,7 @@ async function sheetEffet(id) {
       <button class="btn primary" data-act="debite:${e.id}">${e.sens === 'recu' ? 'Marquer encaissé' : 'Marquer débité'}</button>
       <div class="btnrow"><button class="btn" data-act="reporter:${e.id}">Reporter</button><button class="btn danger" data-act="rejete:${e.id}">Rejeté</button></div>
       <div id="reportbox"></div>
+      <button class="btn" data-act="cal-effet:${e.id}">Ajouter au Calendrier</button>
       <button class="btn" data-act="form:effet:${e.id}">Modifier</button>` : `<button class="btn" data-act="rouvrir:${e.id}">Remettre à venir</button>`}
       <button class="btn danger" data-act="ask-del-effet:${e.id}">Supprimer</button>
       <div id="confirm"></div>
@@ -288,6 +292,7 @@ function sheetRec(k) {
     ${past && r.estime && !conf ? `<form data-form="confirm" data-k="${esc(k)}"><label class="field amount"><span>Montant réel prélevé</span><input id="f-reel" name="reel" type="text" inputmode="decimal" value="${r.montant}" required></label><button class="btn primary" type="submit">Confirmer le montant</button></form>` : ''}
     ${!past && d ? `<button class="btn primary" data-act="recdebite:${esc(k)}">${r.sens === 'sortie' ? 'Marquer prélevé' : 'Marquer reçu'}</button>` : ''}
     <button class="btn" data-act="form:recurrent:${esc(r.id)}">Modifier</button>
+    ${r.actif ? `<button class="btn" data-act="cal-rec:${esc(r.id)}">Ajouter au Calendrier (chaque échéance)</button>` : ''}
     <button class="btn danger" data-act="ask-stop-rec:${esc(r.id)}">Arrêter ce récurrent</button>
     <div id="confirm"></div>
     </div>`);
@@ -462,14 +467,15 @@ async function onClick(ev) {
     }
     case 'bk-now': t.disabled = true; t.textContent = 'Sauvegarde…'; await backup.run(); BS = await backup.state(); sheetBackup(BS.lastError ? { text: BS.lastError, err: true } : { text: 'Sauvegardé sur OneDrive.' }); break;
     case 'bk-replace': await backup.run({ replace: true }); BS = await backup.state(); sheetBackup(BS.lastError ? { text: BS.lastError, err: true } : { text: 'Sauvegarde OneDrive remplacée par les données de ce téléphone.' }); render(); break;
-    case 'bk-export': {
-      try {
-        const file = await backup.exportFile();
-        if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: file.name }); toast('Fichier prêt. Choisissez « Enregistrer dans Fichiers » puis OneDrive.'); }
-        else { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); toast('Fichier téléchargé : ' + file.name); }
-      } catch (e) { if (e.name !== 'AbortError') toast('Export impossible : ' + e.message); }
-      break;
-    }
+    case 'bk-export': try { await shareFile(await backup.exportFile(), 'Fichier prêt. Choisissez « Enregistrer dans Fichiers » puis OneDrive.'); } catch (e) { toast('Export impossible : ' + e.message); } break;
+    case 'xlsx': try { await shareFile(excelFile(), 'Classeur prêt : ouvrez-le dans Excel ou enregistrez-le dans Fichiers.'); } catch (e) { toast('Export impossible : ' + e.message); } break;
+    case 'cal-effet': { const e = S.effets.find(x => x.id === arg); sheetCal(buildIcs([effetEvent(e)]), `${typeL(e)} ${e.tiers}`, 'Un rappel la veille de l’échéance, à 9 h.'); break; }
+    case 'cal-rec': { const r = S.recs.find(x => x.id === arg); const nx = occurrences(r, TODAY, D(400))[0]; if (!nx) { toast('Aucune échéance à venir pour ce récurrent.'); break; }
+      sheetCal(buildIcs([{ uid: 'rec-' + r.id, date: nx, rrule: rruleFor(r), title: `${r.libelle} : ${money(r.montant)}${r.estime ? ' (estimé)' : ''}`, description: freqL(r) + '. Ajouté par Trésorerie Perso.' }]), r.libelle, 'Un événement répété (' + freqL(r).toLowerCase() + '), avec un rappel la veille à 9 h.'); break; }
+    case 'cal-all': { const L = S.effets.filter(e => isOpen(e) && e.date >= TODAY).sort((a, b) => a.date - b.date);
+      if (!L.length) { toast('Aucun chèque ni LCN à venir.'); break; }
+      sheetCal(buildIcs(L.map(effetEvent)), L.length + ' échéance' + (L.length > 1 ? 's' : ''), `${L.length} chèque(s) et LCN à venir, chacun avec un rappel la veille à 9 h. Les récurrents s’ajoutent un par un depuis leur fiche.`); break; }
+    case 'cal-share': try { await shareFile(new File([pendingIcs], 'rappels-tresorerie.ics', { type: 'text/calendar' }), 'Choisissez Calendrier dans la liste.'); } catch (e) { toast(e.message); } break;
     case 'confirm-cancel': $('#confirm').innerHTML = ''; break;
     case 'debite': { const e = S.effets.find(x => x.id === arg); e.statut = 'debite'; e.dateStatut = TODAY; S.compte.solde += sensAmt(e.sens, e.montant); persist(store.save('effets', e)); saveCompte(); closeSheet(); render(); toast((e.sens === 'recu' ? 'Encaissé' : 'Débité') + ' : ' + money(e.montant) + '. Solde mis à jour.'); break; }
     case 'rejete': { const e = S.effets.find(x => x.id === arg); e.statut = 'rejete'; e.dateStatut = TODAY; persist(store.save('effets', e)); closeSheet(); render(); toast('Marqué rejeté. Il ne compte plus dans les prévisions.'); break; }
@@ -609,6 +615,51 @@ function sheetOcr(msg) {
       <button class="btn primary" type="submit">Enregistrer la clé</button>
     </form>
     <p class="note" style="margin:0">Pour obtenir une clé : sur <span class="mono">platform.claude.com</span>, créez un compte, ajoutez du crédit (Billing), puis créez une clé (API keys). Copiez-la ici. Elle reste sur ce téléphone.</p>`}
+  </div>`);
+}
+
+/* ---------- Fichiers : partage, Excel, Calendrier ---------- */
+async function shareFile(file, okMsg) {
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: file.name }); if (okMsg) toast(okMsg); }
+    catch (e) { if (e.name !== 'AbortError') throw e; }
+  } else {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; document.body.appendChild(a); a.click(); a.remove();
+    toast('Fichier téléchargé : ' + file.name);
+  }
+}
+function excelFile() {
+  const st = { avenir: 'À venir', reporte: 'Reporté', debite: 'Débité / encaissé', rejete: 'Rejeté' };
+  const effets = S.effets.slice().sort((a, b) => a.date - b.date);
+  const prev = upcoming(S, D(90)); let bal = S.compte.solde;
+  const months = []; for (let i = 11; i >= 0; i--) { const M = monthStats(S, -i); if (M.variable || M.fixe || M.effets) months.push(M); }
+  const sheets = [
+    { name: 'Échéances', columns: [{ title: 'Type', width: 9 }, { title: 'Sens', width: 9 }, { title: 'Bénéficiaire / tireur', width: 30 }, { title: 'Numéro', width: 12 }, { title: 'Montant (DH)', type: 'number', width: 14 }, { title: 'Échéance', type: 'date', width: 12 }, { title: 'Statut', width: 16 }, { title: 'Date du statut', type: 'date', width: 14 }, { title: 'Note', width: 30 }],
+      rows: effets.map(e => [typeL(e), e.sens === 'emis' ? 'Émis' : 'Reçu', e.tiers, e.numero || '', e.montant, e.date, st[e.statut], e.dateStatut || '', e.note || '']) },
+    { name: 'Prévisions 90 jours', columns: [{ title: 'Date', type: 'date', width: 12 }, { title: 'Libellé', width: 30 }, { title: 'Type', width: 12 }, { title: 'Montant (DH)', type: 'number', width: 14 }, { title: 'Solde prévu (DH)', type: 'number', width: 16 }],
+      rows: [[TODAY, 'Solde actuel', '', '', S.compte.solde], ...prev.map(x => { bal += x.amt; return [x.date, x.label + (x.late ? ' (en retard)' : ''), x.kind === 'rec' ? 'Récurrent' : typeL(x.e), x.amt, bal]; })] },
+    { name: 'Récurrents', columns: [{ title: 'Libellé', width: 26 }, { title: 'Catégorie', width: 20 }, { title: 'Sens', width: 9 }, { title: 'Montant (DH)', type: 'number', width: 14 }, { title: 'Montant estimé', width: 14 }, { title: 'Fréquence', width: 16 }, { title: 'Jour', width: 6 }, { title: 'Première date', type: 'date', width: 14 }, { title: 'Fin', type: 'date', width: 12 }, { title: 'Actif', width: 7 }],
+      rows: S.recs.map(r => [r.libelle, cat(r.cat).nom, r.sens === 'sortie' ? 'Sortie' : 'Entrée', r.montant, r.estime ? 'Oui' : 'Non', { hebdo: 'Chaque semaine', mensuel: 'Chaque mois', trimestriel: 'Tous les 3 mois', annuel: 'Chaque année' }[r.freq], r.jour, r.start, r.fin || '', r.actif ? 'Oui' : 'Non']) },
+    { name: 'Dépenses', columns: [{ title: 'Date', type: 'date', width: 12 }, { title: 'Catégorie', width: 22 }, { title: 'Note', width: 30 }, { title: 'Montant (DH)', type: 'number', width: 14 }, { title: 'Espèces', width: 9 }],
+      rows: S.deps.slice().sort((a, b) => a.date - b.date).map(d => [d.date, cat(d.cat).nom, d.note || '', d.montant, d.espece ? 'Oui' : 'Non']) },
+    { name: 'Synthèse mensuelle', columns: [{ title: 'Mois', width: 16 }, { title: 'Charges fixes (DH)', type: 'number', width: 18 }, { title: 'Chèques et LCN (DH)', type: 'number', width: 19 }, { title: 'Quotidien (DH)', type: 'number', width: 15 }, { title: 'Total (DH)', type: 'number', width: 14 }],
+      rows: months.map(M => [fMonth(M.s), M.fixe, M.effets, M.variable, M.fixe + M.effets + M.variable]) }
+  ];
+  return new File([buildXlsx(sheets)], `tresorerie-${key(TODAY)}.xlsx`, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+const effetEvent = e => ({
+  uid: 'effet-' + e.id, date: e.date,
+  title: `${typeL(e)} ${e.sens === 'recu' ? 'à encaisser' : 'à payer'} : ${money(e.montant)} · ${e.tiers}`,
+  description: `${typeL(e)}${e.numero ? ' n° ' + e.numero : ''} · ${e.sens === 'recu' ? 'tireur' : 'bénéficiaire'} : ${e.tiers}.` + (e.sens === 'emis' ? ' Vérifiez la provision sur le compte.' : '') + ' Ajouté par Trésorerie Perso.'
+});
+let pendingIcs = '';
+function sheetCal(ics, title, detail) {
+  pendingIcs = ics;
+  openSheet('Ajouter au Calendrier', `<div class="stack" style="gap:12px">
+    <p class="note" style="margin:0"><b>${esc(title)}</b><br>${esc(detail)}</p>
+    <a class="btn primary" href="data:text/calendar;charset=utf-8,${encodeURIComponent(ics)}" target="_blank" rel="noopener">Ouvrir dans Calendrier</a>
+    <button class="btn" data-act="cal-share">Partager le fichier .ics</button>
+    <p class="note" style="margin:0">L’iPhone affiche l’événement : touchez « Ajouter » (ou « Tout ajouter »). Si rien ne s’ouvre, utilisez « Partager le fichier » puis choisissez Calendrier. Ajouter deux fois la même échéance crée un doublon.</p>
   </div>`);
 }
 
