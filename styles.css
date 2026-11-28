@@ -270,3 +270,14 @@ form{display:flex;flex-direction:column;gap:14px}
 .hero .pots{display:flex;gap:14px;flex-wrap:wrap;font-size:13.5px;opacity:.92;margin-bottom:6px}
 .hero .pots b{font-weight:600}
 .hero .meta button+button{margin-left:0}
+/* Vue par mois */
+.months{display:flex;flex-direction:column;gap:10px}
+.mcard{display:flex;flex-direction:column;gap:8px;width:100%;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:14px}
+.mcard .mtop{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+.mcard .mtop b{font-family:var(--f-display);font-size:16px;font-weight:600}
+.mcard .mtot{font-family:var(--f-display);font-size:17px;font-weight:600}
+.mbar{display:flex;height:8px;border-radius:4px;overflow:hidden;background:var(--surface-2)}
+.mbar i{display:block;height:100%}
+.mlines{display:flex;flex-direction:column;gap:3px;font-size:13px;color:var(--muted)}
+.mlines i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;vertical-align:0}
+.mlines b{color:var(--ink);font-weight:600}

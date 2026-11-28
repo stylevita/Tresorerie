@@ -9,11 +9,11 @@ import { buildXlsx } from './lib/xlsx.js';
 import { buildIcs, rruleFor } from './lib/ics.js';
 import {
   nf, money, esc, uid, toNumber, TODAY, refreshToday, D, key, parseKey, diff, fDate, fShort, fMonthShort, fMonth, fRel,
-  typeL, freqL, isOpen, occurrences, occKey, upcoming, series, alerts, monthStats
+  typeL, freqL, isOpen, occurrences, occKey, upcoming, series, alerts, monthStats, monthPlan
 } from './lib/core.js';
 
 /* ---------- État ---------- */
-const S = { compte: null, effets: [], recs: [], occ: {}, deps: [], cats: [], ui: { tab: 'accueil', period: 'semaine', filtre: 'tous', mois: 0 } };
+const S = { compte: null, effets: [], recs: [], occ: {}, deps: [], cats: [], ui: { tab: 'accueil', period: 'semaine', filtre: 'tous', mois: 0, echView: 'mois' } };
 let BS = { lastOk: 0, lastError: '', conflict: null }; // état de la sauvegarde OneDrive
 let pendingImport = null;
 // Alertes de trésorerie + alertes de sauvegarde
@@ -51,6 +51,8 @@ function rowHtml(x) {
   const d = x.orig || x.date;
   let sub = tagFor(x);
   if (x.late) sub += `<span class="tag late">En retard</span>`;
+  if (x.kind === 'effet' && x.e.statut === 'debite') sub += `<span class="tag ok">${x.e.sens === 'recu' ? 'Encaissé' : 'Débité'}</span>`;
+  if (x.passe) sub += `<span class="tag">Passé</span>`;
   if (x.kind === 'effet') { if (x.e.statut === 'reporte') sub += `<span class="tag">Reporté</span>`; sub += `<span>${x.e.sens === 'recu' ? 'Reçu' : 'Émis'}${x.e.numero ? ' · n° ' + esc(x.e.numero) : ''}</span>`; }
   else sub += `<span>${esc(freqL(x.r))}${x.r.estime ? ' · estimé' : ''}</span>`;
   return `<button class="item" data-act="${x.kind === 'effet' ? 'effet:' + x.id : 'rec:' + esc(x.id)}">
@@ -153,7 +155,52 @@ function vAccueil() {
     <div class="legend"><span><i style="background:var(--accent)"></i>Solde prévu</span><span><i style="background:var(--danger)"></i>Sous zéro : provision à prévoir</span></div>
   </section>`}`;
 }
+const viewSeg = () => `<div class="seg" role="group" aria-label="Affichage"><button data-act="echview:mois" aria-pressed="${S.ui.echView === 'mois'}">Par mois</button><button data-act="echview:liste" aria-pressed="${S.ui.echView === 'liste'}">Liste</button></div>`;
+const effetItem = e => ({ kind: 'effet', id: e.id, date: e.date, orig: e.date, late: isOpen(e) && e.date < TODAY, amt: e.sens === 'emis' ? -e.montant : e.montant, label: e.tiers, e });
+const monthName = d => { const s = d.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' }); return s.charAt(0).toUpperCase() + s.slice(1); };
+function vMois() {
+  const plans = []; for (let mo = 0; mo < 12; mo++) plans.push(monthPlan(S, mo));
+  const max = Math.max(1, ...plans.map(p => p.totalSorties));
+  const late = S.effets.filter(e => isOpen(e) && e.date < plans[0].s);
+  const lateTot = late.reduce((t, e) => t + (e.sens === 'emis' ? e.montant : 0), 0);
+  return `${viewSeg()}
+  <p class="note" style="margin:0">Ce que vous avez déjà engagé chaque mois. Touchez un mois pour voir le détail avant de signer un nouveau chèque ou une LCN.</p>
+  ${late.length ? `<section class="card group late"><div class="ghead"><b>En retard (mois précédents)</b><span class="num">${money(-lateTot, true)}</span></div><div class="list">${late.map(e => rowHtml(effetItem(e))).join('')}</div></section>` : ''}
+  <div class="months">${plans.map(p => {
+    const n = p.emis.length;
+    return `<button class="mcard" data-act="mois-detail:${p.mo}">
+      <div class="mtop"><b>${monthName(p.s)}</b><span class="num mtot">${money(p.totalSorties)}</span></div>
+      <div class="mbar" aria-hidden="true"><i style="width:${p.totalEmis / max * 100}%;background:var(--info)"></i><i style="width:${p.totalRecSorties / max * 100}%;background:var(--accent)"></i></div>
+      <div class="mlines">
+        <span><i style="background:var(--info)"></i>Chèques et LCN : ${n ? `<b class="num">${money(p.totalEmis)}</b> (${n})` : 'aucun'}${p.emisDebite ? ` · dont ${money(p.emisDebite)} déjà débité` : ''}</span>
+        <span><i style="background:var(--accent)"></i>Charges récurrentes : <b class="num">${money(p.totalRecSorties)}</b></span>
+        ${p.totalEntrees ? `<span><i style="background:var(--ok)"></i>Entrées prévues : <b class="num">${money(p.totalEntrees)}</b></span>` : ''}
+      </div>
+    </button>`;
+  }).join('')}</div>`;
+}
+function sheetMois(mo) {
+  const p = monthPlan(S, mo);
+  const recRow = x => rowHtml({ kind: 'rec', id: x.k, date: x.d, orig: x.d, amt: x.r.sens === 'sortie' ? -x.montant : x.montant, label: x.r.libelle, r: x.r, passe: x.passe });
+  const sec = (title, total, items) => items.length ? `<div class="label" style="margin-top:14px">${title} · <span class="num">${money(total)}</span></div><div class="list">${items.join('')}</div>` : '';
+  const last = new Date(p.s.getFullYear(), p.s.getMonth() + 1, 0).getDate();
+  const def = mo === 0 ? D(7) : new Date(p.s.getFullYear(), p.s.getMonth(), Math.min(TODAY.getDate(), last));
+  openSheet(monthName(p.s), `
+    <dl class="kv">
+      <dt>Chèques et LCN à payer</dt><dd class="num">${money(p.totalEmis)}</dd>
+      <dt>Charges récurrentes</dt><dd class="num">${money(p.totalRecSorties)}</dd>
+      <dt><b>Total des sorties</b></dt><dd class="num"><b>${money(p.totalSorties)}</b></dd>
+      ${p.totalEntrees ? `<dt>Entrées prévues</dt><dd class="num">${money(p.totalEntrees)}</dd><dt>Entrées − sorties</dt><dd class="num">${money(p.totalEntrees - p.totalSorties, true)}</dd>` : ''}
+    </dl>
+    ${p.emis.length ? '' : '<p class="note" style="margin:0">Aucun chèque ni LCN à payer ce mois-ci.</p>'}
+    ${sec('Chèques et LCN à payer', p.totalEmis, p.emis.map(e => rowHtml(effetItem(e))))}
+    ${sec('Charges récurrentes', p.totalRecSorties, p.recSorties.map(recRow))}
+    ${sec('Chèques et LCN à encaisser', p.totalRecus, p.recus.map(e => rowHtml(effetItem(e))))}
+    ${sec('Revenus récurrents', p.totalRecEntrees, p.recEntrees.map(recRow))}
+    <button class="btn primary" style="margin-top:16px" data-act="new-effet:${key(def)}">Ajouter un chèque ou une LCN ce mois-ci</button>`);
+}
 function vEcheances() {
+  if (S.ui.echView === 'mois') return vMois();
   const f = S.ui.filtre;
   const chips = [['tous', 'Tout'], ['cheque', 'Chèques'], ['lcn', 'LCN'], ['rec', 'Récurrents'], ['passes', 'Historique']]
     .map(([k, l]) => `<button class="chip" data-act="filtre:${k}" aria-pressed="${f === k}">${l}</button>`).join('');
@@ -180,7 +227,7 @@ function vEcheances() {
       return `<section class="card group ${k === 'late' ? 'late' : ''}"><div class="ghead"><b>${l}</b><span class="num">${money(tot, true)}</span></div><div class="list">${items.map(rowHtml).join('')}</div></section>`;
     }).join('') || `<section class="card"><div class="empty">Aucune échéance à venir. Touchez + pour en ajouter.</div></section>`;
   }
-  return `<div class="chips" role="group" aria-label="Filtrer">${chips}</div>${body}`;
+  return `${viewSeg()}<div class="chips" role="group" aria-label="Filtrer">${chips}</div>${body}`;
 }
 function vDepenses() {
   const mo = S.ui.mois, M = monthStats(S, mo), P = monthStats(S, mo - 1);
@@ -318,7 +365,7 @@ function sheetAjouter() {
 }
 const radio = (name, value, label, checked) => `<label><input type="radio" name="${name}" value="${value}" ${checked ? 'checked' : ''}><span>${label}</span></label>`;
 function catPicker(sel) { return `<div class="catpick">${S.cats.map(c => `<label><input type="radio" name="cat" value="${esc(c.id)}" ${c.id === sel ? 'checked' : ''}><span><i style="background:${esc(c.c)}">${esc(c.nom.charAt(0))}</i>${esc(c.nom)}</span></label>`).join('')}</div>`; }
-async function formEffet(id) {
+async function formEffet(id, defDate) {
   const e = id ? S.effets.find(x => x.id === id) : null;
   const url = e ? await photoUrl(e.photoId) : null;
   pendingPhoto = null;
@@ -328,7 +375,7 @@ async function formEffet(id) {
     <div class="seg">${radio('type', 'cheque', 'Chèque', !e || e.type === 'cheque')}${radio('type', 'lcn', 'LCN', e && e.type === 'lcn')}</div>
     <div class="seg">${radio('sens', 'emis', 'Je paie (émis)', !e || e.sens === 'emis')}${radio('sens', 'recu', 'Je reçois', e && e.sens === 'recu')}</div>
     <label class="field amount"><span>Montant (DH)</span><input id="f-montant" name="montant" type="text" inputmode="decimal" placeholder="0" value="${e ? e.montant : ''}" required></label>
-    <div class="two"><label class="field"><span>Échéance</span><input id="f-date" name="date" type="date" value="${key(e ? e.date : D(7))}" required></label><label class="field"><span>Numéro</span><input id="f-num" name="numero" inputmode="numeric" placeholder="Facultatif" value="${e ? esc(e.numero || '') : ''}"></label></div>
+    <div class="two"><label class="field"><span>Échéance</span><input id="f-date" name="date" type="date" value="${key(e ? e.date : (defDate || D(7)))}" required></label><label class="field"><span>Numéro</span><input id="f-num" name="numero" inputmode="numeric" placeholder="Facultatif" value="${e ? esc(e.numero || '') : ''}"></label></div>
     <label class="field"><span>Bénéficiaire ou tireur</span><input id="f-tiers" name="tiers" placeholder="Ex. fournisseur, propriétaire…" value="${e ? esc(e.tiers) : ''}" required></label>
     <label class="field"><span>Note</span><input id="f-note" name="note" placeholder="Facultatif" value="${e ? esc(e.note || '') : ''}"></label>
     <button class="btn primary" type="submit">Enregistrer</button>
@@ -460,6 +507,9 @@ async function onClick(ev) {
     case 'close': closeSheet(); break;
     case 'period': S.ui.period = arg; render(); break;
     case 'filtre': S.ui.filtre = arg; render(); break;
+    case 'echview': S.ui.echView = arg; render(); break;
+    case 'mois-detail': sheetMois(Number(arg)); break;
+    case 'new-effet': formEffet(null, parseKey(arg)); break;
     case 'mois': S.ui.mois = Math.min(0, S.ui.mois + Number(arg)); render(); break;
     case 'alertes': sheetAlertes(); break;
     case 'chart': closeSheet(); if (S.ui.tab !== 'accueil') go('accueil'); setTimeout(() => { const c = $('#chart'); if (c) c.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 30); break;
