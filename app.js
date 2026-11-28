@@ -4,6 +4,7 @@ import * as od from './lib/onedrive.js';
 import * as store from './lib/store.js';
 import { compress } from './lib/photo.js';
 import * as ocr from './lib/ocr.js';
+import * as backup from './lib/backup.js';
 import {
   nf, money, esc, uid, toNumber, TODAY, refreshToday, D, key, parseKey, diff, fDate, fShort, fMonthShort, fMonth, fRel,
   typeL, freqL, isOpen, occurrences, occKey, upcoming, series, alerts, monthStats
@@ -11,6 +12,20 @@ import {
 
 /* ---------- État ---------- */
 const S = { compte: null, effets: [], recs: [], occ: {}, deps: [], cats: [], ui: { tab: 'accueil', period: 'semaine', filtre: 'tous', mois: 0 } };
+let BS = { lastOk: 0, lastError: '', conflict: null }; // état de la sauvegarde OneDrive
+let pendingImport = null;
+// Alertes de trésorerie + alertes de sauvegarde
+function allAlerts() {
+  if (!S.compte) return [];
+  const A = alerts(S);
+  const hasData = S.effets.length || S.recs.length || S.deps.length;
+  if (!hasData) return A;
+  if (!odConnected()) A.push({ lvl: 'warn', ic: '↑', t: od.account() ? 'Reconnectez OneDrive' : 'Sauvegarde non activée', s: od.account() ? 'La connexion a expiré : vos dernières modifications ne sont pas sauvegardées.' : 'Vos données ne sont que sur ce téléphone. Connectez OneDrive pour les protéger.', act: 'backup' });
+  else if (BS.conflict) A.push({ lvl: 'warn', ic: '↑', t: 'Une sauvegarde OneDrive existe déjà', s: 'Choisissez de la restaurer ou de la remplacer.', act: 'backup' });
+  else if (BS.lastError && (!BS.lastOk || Date.now() - BS.lastOk > 86400000)) A.push({ lvl: 'warn', ic: '↑', t: 'Sauvegarde en échec', s: BS.lastError, act: 'backup' });
+  else if (BS.lastOk && Date.now() - BS.lastOk > 3 * 86400000) A.push({ lvl: 'info', ic: '↑', t: 'Dernière sauvegarde ' + ago(BS.lastOk), s: 'Ouvrez l’appli avec internet pour sauvegarder.', act: 'backup' });
+  return A;
+}
 const cat = id => S.cats.find(c => c.id === id) || S.cats.find(c => c.id === 'div') || { id: 'div', nom: 'Divers', c: '#718096' };
 const $ = s => document.querySelector(s);
 const persist = p => p.catch(e => toast('Erreur d’enregistrement : ' + e.message));
@@ -81,10 +96,18 @@ function vBienvenue() {
       <button class="btn primary" type="submit">Commencer</button>
     </form>
     <p>Ensuite, ajoutez vos chèques et LCN à venir avec le bouton <b>+</b>, puis vos charges fixes (crédit, abonnements, factures).</p>
+  </section>
+  <section class="card welcome">
+    <h2 class="h2">Vous avez déjà utilisé l’appli ?</h2>
+    <p>Récupérez vos données depuis votre sauvegarde OneDrive ou un fichier de sauvegarde.</p>
+    <button class="btn" data-act="${odConnected() ? 'restore' : 'od-login'}">Restaurer depuis OneDrive</button>
+    <label class="btn" for="imp-file">Importer un fichier de sauvegarde</label>
+    <input id="imp-file" type="file" accept="application/json,.json" hidden>
+    <div id="confirm"></div>
   </section>`;
 }
 function vAccueil() {
-  const A = alerts(S), pts = series(S, 30);
+  const A = allAlerts(), pts = series(S, 30);
   let eom = new Date(TODAY.getFullYear(), TODAY.getMonth() + 1, 0);
   if (diff(eom, TODAY) < 1) eom = new Date(TODAY.getFullYear(), TODAY.getMonth() + 2, 0);
   const iE = Math.min(30, diff(eom, TODAY));
@@ -186,15 +209,13 @@ function vDepenses() {
 }
 function vReglages() {
   const acc = od.account();
-  const odState = !od.isConfigured() ? 'Non configuré' : !acc ? 'Non connecté' : (acc.refresh || acc.access) ? 'Connecté · ' + (acc.email || acc.name) : 'À reconnecter';
   return `
   <section class="card"><div class="label" style="margin-bottom:4px">Compte</div><div class="rows">
     <button class="row" data-act="recaler"><div><b>Solde bancaire</b><span>Recalé ${fRel(S.compte.recalage)}. Recalez avec votre relevé de temps en temps.</span></div><span class="val num">${money(S.compte.solde)}</span><span class="go">›</span></button>
   </div></section>
   <section class="card"><div class="label" style="margin-bottom:4px">Sauvegarde et export</div><div class="rows">
     <button class="row" data-act="ocr"><div><b>Lecture automatique des chèques</b><span>${ocr.hasKey() ? 'Active (IA Claude)' : 'Désactivée · ajouter une clé API'}</span></div><span class="go">›</span></button>
-    <button class="row" data-act="diag"><div><b>Connexion OneDrive</b><span>${esc(odState)}</span></div><span class="go">›</span></button>
-    <div class="row"><div><b>Sauvegarde automatique</b><span>Arrive à l’étape 2</span></div><span class="soon">Bientôt</span></div>
+    <button class="row" data-act="backup"><div><b>Sauvegarde OneDrive</b><span class="${odConnected() && !BS.conflict && !BS.lastError ? '' : 'warnt'}">${esc(backupLine())}</span></div><span class="go">›</span></button>
     <div class="row"><div><b>Exporter en Excel</b><span>Arrive à l’étape 4</span></div><span class="soon">Bientôt</span></div>
   </div></section>
   <section class="card"><div class="sechead"><h2 class="h2">Mes récurrents</h2><button class="more" data-act="form:recurrent">Ajouter</button></div><div class="list">
@@ -344,20 +365,54 @@ function sheetCat(id) {
   ${id !== 'new' && !used && id !== 'div' ? `<div class="stack" style="gap:10px;margin-top:10px"><button class="btn danger" data-act="ask-del-cat:${esc(id)}">Supprimer la catégorie</button><div id="confirm"></div></div>` : ''}`);
 }
 function sheetAlertes() {
-  const A = S.compte ? alerts(S) : [];
+  const A = allAlerts();
   openSheet('Alertes', A.length ? `<div class="alerts">${A.map(alertHtml).join('')}</div>` : '<div class="empty">Rien à signaler.</div>');
 }
-function sheetDiag(msg) {
-  const acc = od.account(); const L = readLog();
-  let body = '';
-  if (!od.isConfigured()) body = '<p class="note">L’ID d’application Microsoft n’est pas renseigné.</p>';
-  else if (!acc || (!acc.refresh && !acc.access)) body = `<p class="note" style="margin-top:0">${acc ? 'La session a expiré et la reconnexion automatique n’a pas marché.' : 'Connectez votre compte Microsoft.'} Cochez « Rester connecté » sur la page Microsoft.</p><button class="btn primary" data-act="od-login">Se connecter à OneDrive</button>`;
-  else body = `<dl><dt>Compte</dt><dd>${esc(acc.email || acc.name)}</dd><dt>Connecté le</dt><dd>${esc(fdt(acc.connectedAt))}</dd><dt>Jeton renouvelé</dt><dd>${esc(ago(acc.refreshedAt))}</dd></dl>
-    <div class="btnrow"><button class="btn primary" data-act="od-write">Tester une sauvegarde</button><button class="btn" data-act="od-refresh">Tester le renouvellement</button></div>
-    <button class="btn" style="margin-top:10px" data-act="od-logout">Se déconnecter</button>`;
-  openSheet('Connexion OneDrive', `<div class="diag">${msg ? `<div class="msg ${msg.err ? 'err' : ''}" style="margin-bottom:12px">${esc(msg.text)}</div>` : ''}${body}
-    ${L.length ? `<div class="label" style="margin-top:16px">Journal</div><ul class="journal">${L.map(e => `<li class="${e.ok ? 'ok' : 'err'}"><time>${esc(fdt(e.t))}</time><span>${esc(e.msg)}</span></li>`).join('')}</ul>` : ''}</div>`);
+const odConnected = () => { const a = od.account(); return !!(od.isConfigured() && a && (a.refresh || a.access)); };
+function backupLine() {
+  if (!odConnected()) return od.account() ? 'OneDrive à reconnecter' : 'Non activée · connecter OneDrive';
+  if (BS.conflict) return 'En attente : une sauvegarde existe déjà';
+  if (BS.lastOk) return 'Dernière sauvegarde ' + ago(BS.lastOk) + (BS.lastError ? ' · dernier essai en échec' : '');
+  return BS.lastError ? 'En échec : ' + BS.lastError : 'Pas encore faite';
 }
+function sheetBackup(msg) {
+  const acc = od.account(); const L = readLog();
+  const conn = odConnected();
+  openSheet('Sauvegarde', `<div class="diag stack" style="gap:12px">
+    ${msg ? `<div class="msg ${msg.err ? 'err' : ''}">${esc(msg.text)}</div>` : ''}
+    ${!conn ? `<p class="note" style="margin:0">${acc ? 'La connexion à OneDrive a expiré.' : 'Connectez votre compte Microsoft : l’appli sauvegardera vos données automatiquement dans OneDrive › Applications.'} Cochez « Rester connecté » sur la page Microsoft.</p>
+      <button class="btn primary" data-act="od-login">Se connecter à OneDrive</button>`
+    : `<dl><dt>Compte</dt><dd>${esc(acc.email || acc.name)}</dd><dt>Sauvegarde</dt><dd>${esc(backupLine())}</dd></dl>
+      ${BS.conflict ? `<div class="confirmbox" style="background:var(--warn-soft)"><span>Une sauvegarde existe déjà sur OneDrive (du ${esc(fdt(BS.conflict))}). Que voulez-vous faire ?</span>
+        <button class="btn primary" data-act="restore-do:donnees.json">Restaurer cette sauvegarde sur ce téléphone</button>
+        <button class="btn" data-act="bk-replace">Remplacer par les données de ce téléphone</button></div>` : ''}
+      ${BS.lastError && !BS.conflict ? `<div class="msg err">Dernière erreur : ${esc(BS.lastError)}</div>` : ''}
+      <div class="btnrow"><button class="btn primary" data-act="bk-now" ${BS.conflict ? 'disabled' : ''}>Sauvegarder maintenant</button><button class="btn" data-act="restore">Restaurer…</button></div>`}
+    <div class="label" style="margin-top:6px">Fichier de secours</div>
+    <p class="note" style="margin:0">Un fichier avec toutes vos données et photos, à enregistrer où vous voulez (Fichiers → OneDrive).</p>
+    <div class="btnrow"><button class="btn" data-act="bk-export">Exporter un fichier</button><label class="btn" for="imp-file">Importer un fichier</label></div>
+    <input id="imp-file" type="file" accept="application/json,.json" hidden>
+    <div id="confirm"></div>
+    ${conn ? '<button class="link" data-act="od-logout" style="align-self:flex-start;background:none;border:0;color:var(--muted);text-decoration:underline;font-size:13px">Se déconnecter de OneDrive</button>' : ''}
+    ${L.length ? `<details><summary class="label" style="cursor:pointer">Journal de connexion</summary><ul class="journal">${L.map(e => `<li class="${e.ok ? 'ok' : 'err'}"><time>${esc(fdt(e.t))}</time><span>${esc(e.msg)}</span></li>`).join('')}</ul></details>` : ''}
+  </div>`);
+}
+async function sheetRestore() {
+  if (!odConnected()) { sheetBackup({ text: 'Connectez d’abord OneDrive.', err: true }); return; }
+  openSheet('Restaurer', '<div class="msg">Recherche des sauvegardes…</div>');
+  try {
+    const [last, list] = await Promise.all([backup.latest(), backup.versions()]);
+    if (!last && !list.length) { openSheet('Restaurer', `<div class="empty">Aucune sauvegarde trouvée sur ce compte OneDrive.</div>`); return; }
+    const n = last ? `${(last.data.effets || []).length} effets, ${(last.data.recurrents || []).length} récurrents, ${(last.data.depenses || []).length} dépenses` : '';
+    openSheet('Restaurer', `<div class="stack" style="gap:10px">
+      <p class="note" style="margin:0">Les données de ce téléphone seront remplacées par la sauvegarde choisie.</p>
+      ${last ? `<button class="choice" data-act="restore-pick:donnees.json"><div><b>Dernière sauvegarde</b><span>${esc(fdt(last.exportedAt))} · ${esc(n)}</span></div></button>` : ''}
+      ${list.length ? `<div class="label">Une copie par jour</div><div class="list">${list.map(v => `<button class="item" data-act="restore-pick:${esc(v.file)}"><span class="imain"><span class="ilabel">${esc(fDate(parseKey(v.day)))}</span><span class="isub"><span>Enregistrée ${esc(fdt(v.date))}</span></span></span><span class="go">›</span></button>`).join('')}</div>` : ''}
+      <div id="confirm"></div>
+    </div>`);
+  } catch (e) { openSheet('Restaurer', `<div class="msg err">${esc(e.message)}</div>`); }
+}
+async function reloadData() { Object.assign(S, await store.loadAll()); BS = await backup.state(); render(); }
 
 /* ---------- Rendu ---------- */
 function render() {
@@ -367,7 +422,7 @@ function render() {
   $('#view').innerHTML = welcome ? vBienvenue() : t === 'accueil' ? vAccueil() : t === 'echeances' ? vEcheances() : t === 'depenses' ? vDepenses() : vReglages();
   $('.tabs').hidden = welcome;
   document.querySelectorAll('.tab').forEach(b => { if (b.dataset.act === 'tab:' + t) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
-  const n = welcome ? 0 : alerts(S).filter(a => a.lvl === 'danger' || a.lvl === 'warn').length;
+  const n = welcome ? 0 : allAlerts().filter(a => a.lvl === 'danger' || a.lvl === 'warn').length;
   const bc = $('#bellc'); bc.textContent = n; bc.hidden = !n;
 }
 let tt;
@@ -396,7 +451,25 @@ async function onClick(ev) {
     case 'form': { const j = arg.indexOf(':'); const f = j < 0 ? arg : arg.slice(0, j), id = j < 0 ? null : arg.slice(j + 1); ({ effet: formEffet, recurrent: formRecurrent, depense: formDepense })[f](id); break; }
     case 'recaler': sheetRecaler(); break;
     case 'cat': sheetCat(arg); break;
-    case 'diag': sheetDiag(); break;
+    case 'backup': sheetBackup(); break;
+    case 'restore': sheetRestore(); break;
+    case 'restore-pick': confirmBox('Remplacer toutes les données de ce téléphone par cette sauvegarde ?', 'restore-do:' + arg, 'Restaurer'); break;
+    case 'restore-do': {
+      openSheet('Restaurer', '<div class="msg">Restauration en cours…</div>');
+      try { const r = await backup.restore(arg); await reloadData(); go('accueil'); toast('Données restaurées' + (r.missing ? ` (${r.missing} photo(s) introuvable(s))` : '') + '.'); }
+      catch (e) { sheetBackup({ text: 'Restauration impossible : ' + e.message, err: true }); }
+      break;
+    }
+    case 'bk-now': t.disabled = true; t.textContent = 'Sauvegarde…'; await backup.run(); BS = await backup.state(); sheetBackup(BS.lastError ? { text: BS.lastError, err: true } : { text: 'Sauvegardé sur OneDrive.' }); break;
+    case 'bk-replace': await backup.run({ replace: true }); BS = await backup.state(); sheetBackup(BS.lastError ? { text: BS.lastError, err: true } : { text: 'Sauvegarde OneDrive remplacée par les données de ce téléphone.' }); render(); break;
+    case 'bk-export': {
+      try {
+        const file = await backup.exportFile();
+        if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: file.name }); toast('Fichier prêt. Choisissez « Enregistrer dans Fichiers » puis OneDrive.'); }
+        else { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); toast('Fichier téléchargé : ' + file.name); }
+      } catch (e) { if (e.name !== 'AbortError') toast('Export impossible : ' + e.message); }
+      break;
+    }
     case 'confirm-cancel': $('#confirm').innerHTML = ''; break;
     case 'debite': { const e = S.effets.find(x => x.id === arg); e.statut = 'debite'; e.dateStatut = TODAY; S.compte.solde += sensAmt(e.sens, e.montant); persist(store.save('effets', e)); saveCompte(); closeSheet(); render(); toast((e.sens === 'recu' ? 'Encaissé' : 'Débité') + ' : ' + money(e.montant) + '. Solde mis à jour.'); break; }
     case 'rejete': { const e = S.effets.find(x => x.id === arg); e.statut = 'rejete'; e.dateStatut = TODAY; persist(store.save('effets', e)); closeSheet(); render(); toast('Marqué rejeté. Il ne compte plus dans les prévisions.'); break; }
@@ -415,9 +488,13 @@ async function onClick(ev) {
     case 'ocr-del': ocr.setKey(''); sheetOcr({ text: 'Clé retirée de ce téléphone.' }); render(); break;
     case 'ocr-test': t.disabled = true; t.textContent = 'Test…'; try { await ocr.testKey(); sheetOcr({ text: 'La clé fonctionne. La lecture automatique est active.' }); } catch (e) { sheetOcr({ text: e.message, err: true }); } break;
     case 'od-login': od.login(); break;
-    case 'od-logout': od.logout(); log(true, 'Déconnexion'); sheetDiag(); render(); break;
-    case 'od-write': await odWrite(); break;
-    case 'od-refresh': await odRefresh(); break;
+    case 'od-logout': od.logout(); log(true, 'Déconnexion'); sheetBackup(); render(); break;
+    case 'import-confirm': {
+      const f = pendingImport; pendingImport = null; if (!f) break;
+      try { await backup.importFile(f); await reloadData(); backup.schedule(1000); go('accueil'); toast('Fichier importé.'); }
+      catch (e) { sheetBackup({ text: 'Import impossible : ' + e.message, err: true }); }
+      break;
+    }
   }
 }
 const addDaysSafe = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
@@ -514,6 +591,10 @@ function fillEffet(r) {
 }
 function onChange(ev) {
   if (ev.target.id === 'f-photo' && ev.target.files && ev.target.files[0]) onPhoto(ev.target.files[0]);
+  if (ev.target.id === 'imp-file' && ev.target.files && ev.target.files[0]) {
+    pendingImport = ev.target.files[0]; ev.target.value = '';
+    confirmBox(S.compte ? `Remplacer toutes les données de ce téléphone par le fichier « ${pendingImport.name} » ?` : `Importer le fichier « ${pendingImport.name} » ?`, 'import-confirm', 'Importer');
+  }
   if (ev.target.classList && ev.target.classList.contains('filled')) ev.target.classList.remove('filled');
 }
 function sheetOcr(msg) {
@@ -531,23 +612,7 @@ function sheetOcr(msg) {
   </div>`);
 }
 
-/* ---------- OneDrive (diagnostic) ---------- */
-async function odWrite() {
-  try {
-    const payload = JSON.stringify({ test: 'Trésorerie Perso', date: new Date().toISOString() }, null, 2);
-    await od.writeFile('test-connexion.json', payload);
-    const back = await od.readFile('test-connexion.json');
-    if (back.trim() !== payload.trim()) throw new Error('Le fichier relu ne correspond pas.');
-    log(true, 'Sauvegarde test réussie'); sheetDiag({ text: 'Fichier écrit puis relu dans OneDrive.' });
-  } catch (e) { log(false, 'Sauvegarde test : ' + e.message); sheetDiag({ text: e.message, err: true }); }
-}
-async function odRefresh() {
-  try {
-    const t = await od.getToken({ forceRefresh: true });
-    if (!t) { log(false, 'Renouvellement impossible : jeton expiré'); autoReconnect(true); return; }
-    log(true, 'Renouvellement du jeton réussi'); sheetDiag({ text: 'Jeton renouvelé sans redemander de mot de passe.' });
-  } catch (e) { log(false, 'Renouvellement : ' + e.message); sheetDiag({ text: e.message, err: true }); }
-}
+/* ---------- OneDrive ---------- */
 // Jeton de renouvellement expiré (24 h) : aller-retour silencieux chez Microsoft, au plus une fois par 10 minutes.
 function autoReconnect(force) {
   const k = 'od.silentAt'; let last = 0;
@@ -582,7 +647,13 @@ async function start() {
   document.addEventListener('submit', onSubmit);
   document.addEventListener('change', onChange);
   document.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeSheet(); });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (refreshToday()) render(); checkUpdate(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { backup.flush(); return; } // l'appli passe en arrière-plan : envoyer tout de suite
+    if (refreshToday()) render(); checkUpdate(); backup.schedule(1500);
+  });
+  window.addEventListener('online', () => backup.schedule(1500));
+  store.setOnChange(() => backup.schedule());
+  backup.onStatus(async () => { BS = await backup.state(); if (!root().innerHTML) render(); });
 
   let odMsg = null;
   try {
@@ -594,16 +665,20 @@ async function start() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => { /* hors connexion indisponible */ });
   try { if (navigator.storage && navigator.storage.persist && !(await navigator.storage.persisted())) await navigator.storage.persist(); } catch { /* */ }
 
-  try { Object.assign(S, await store.loadAll()); }
+  try { Object.assign(S, await store.loadAll()); BS = await backup.state(); }
   catch (e) { $('#view').innerHTML = `<section class="card"><b>Impossible d’ouvrir les données.</b><p class="note">${esc(e.message)}</p></section>`; return; }
   render();
-  if (odMsg) { S.ui.tab = 'reglages'; render(); sheetDiag(odMsg); }
+  if (odMsg) {
+    if (!S.compte && !odMsg.err) sheetRestore(); // nouvelle installation : proposer de récupérer les données
+    else { S.ui.tab = 'reglages'; render(); sheetBackup(odMsg); }
+  }
   checkUpdate();
 
   const acc = od.account();
   if (od.isConfigured() && acc) {
-    try { const t = await od.getToken(); if (!t && navigator.onLine) autoReconnect(false); }
+    try { const t = await od.getToken(); if (!t && navigator.onLine && autoReconnect(false)) return; }
     catch (e) { log(false, 'Renouvellement au démarrage : ' + e.message); }
+    backup.run(); // sauvegarde à l'ouverture
   }
 }
 start();
