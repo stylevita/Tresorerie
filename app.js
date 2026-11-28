@@ -1,153 +1,532 @@
-// Étape 0 : écran de diagnostic. Vérifie sur l'iPhone ce dont l'appli aura besoin :
-// installation, hors connexion, stockage local, stockage persistant, connexion OneDrive.
+// Trésorerie Perso — interface (étape 1 : chèques, LCN, récurrents, solde, dépenses).
 import { VERSION } from './config.js';
-import * as db from './lib/db.js';
 import * as od from './lib/onedrive.js';
+import * as store from './lib/store.js';
+import { compress } from './lib/photo.js';
+import {
+  nf, money, esc, uid, toNumber, TODAY, refreshToday, D, key, parseKey, diff, fDate, fShort, fMonthShort, fMonth, fRel,
+  typeL, freqL, isOpen, occurrences, occKey, upcoming, series, alerts, monthStats
+} from './lib/core.js';
 
+/* ---------- État ---------- */
+const S = { compte: null, effets: [], recs: [], occ: {}, deps: [], cats: [], ui: { tab: 'accueil', period: 'semaine', filtre: 'tous', mois: 0 } };
+const cat = id => S.cats.find(c => c.id === id) || S.cats.find(c => c.id === 'div') || { id: 'div', nom: 'Divers', c: '#718096' };
 const $ = s => document.querySelector(s);
-const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const fdt = ts => new Date(ts).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
-const ago = ts => { const m = Math.round((Date.now() - ts) / 60000); if (m < 1) return "à l'instant"; if (m < 60) return 'il y a ' + m + ' min'; const h = Math.round(m / 60); if (h < 48) return 'il y a ' + h + ' h'; return 'il y a ' + Math.round(h / 24) + ' jours'; };
+const persist = p => p.catch(e => toast('Erreur d’enregistrement : ' + e.message));
+const saveCompte = () => persist(store.save('meta', { id: 'compte', ...S.compte }));
+const photoUrls = {};
+async function photoUrl(id) { if (!id) return null; if (photoUrls[id]) return photoUrls[id]; const b = await store.getPhoto(id).catch(() => null); if (!b) return null; return (photoUrls[id] = URL.createObjectURL(b)); }
 
+/* ---------- Journal OneDrive (diagnostic) ---------- */
 const LOG_KEY = 'od.log';
 const readLog = () => { try { return JSON.parse(localStorage.getItem(LOG_KEY)) || []; } catch { return []; } };
 const log = (ok, msg) => { const l = readLog(); l.unshift({ t: Date.now(), ok, msg }); try { localStorage.setItem(LOG_KEY, JSON.stringify(l.slice(0, 25))); } catch { /* */ } };
+const fdt = ts => new Date(ts).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+const ago = ts => { const m = Math.round((Date.now() - ts) / 60000); if (m < 1) return "à l'instant"; if (m < 60) return 'il y a ' + m + ' min'; const h = Math.round(m / 60); if (h < 48) return 'il y a ' + h + ' h'; return 'il y a ' + Math.round(h / 24) + ' jours'; };
 
-const state = { install: null, sw: null, idb: null, persist: null, od: { status: 'idle', msg: '' } };
-
-function pill(kind, text) { return `<span class="pill ${kind}">${esc(text)}</span>`; }
-
-function render() {
-  const s = state;
-  const standalone = s.install;
-  const acc = od.account();
-  const cards = [];
-
-  cards.push(card('Installation', standalone
-    ? pill('ok', 'OK') : pill('todo', 'À faire'),
-    standalone ? 'L’appli est ouverte depuis l’écran d’accueil, en plein écran.'
-      : 'Vous êtes dans Safari. Touchez <b>Partager</b> puis <b>Sur l’écran d’accueil</b>, et rouvrez l’appli depuis son icône. Faites tous les tests depuis l’icône.'));
-
-  cards.push(card('Hors connexion', s.sw === true ? pill('ok', 'OK') : s.sw === false ? pill('err', 'Indisponible') : pill('wait', 'En cours'),
-    s.sw === true ? 'L’appli est gardée sur le téléphone et s’ouvre même sans réseau.' : s.sw === false ? 'Le mode hors connexion n’a pas pu s’activer.' : 'Activation…'));
-
-  cards.push(card('Stockage local', s.idb ? pill('ok', 'OK') : s.idb === false ? pill('err', 'Erreur') : pill('wait', 'En cours'),
-    s.idb ? `Ouverture n° <b>${s.idb.count}</b> depuis le ${esc(fdt(s.idb.first))}. Si ce compteur augmente à chaque ouverture, les données restent bien sur le téléphone.` : s.idb === false ? 'Impossible d’enregistrer des données sur ce téléphone.' : 'Test…'));
-
-  cards.push(card('Stockage protégé', s.persist === true ? pill('ok', 'OK') : s.persist === false ? pill('todo', 'Non accordé') : pill('wait', 'En cours'),
-    s.persist === true ? 'iOS ne supprimera pas les données si le téléphone manque de place.'
-      : s.persist === false ? 'iOS n’a pas encore accordé la protection. C’est fréquent dans Safari ; ça s’accorde souvent une fois l’appli installée et utilisée.' : 'Demande…'));
-
-  // OneDrive
-  let odBody = '', odPill = '';
-  if (!od.isConfigured()) {
-    odPill = pill('wait', 'En attente');
-    odBody = `L’appli doit d’abord être inscrite chez Microsoft. Adresse de retour à déclarer :<code class="sel">${esc(od.redirectUri())}</code>`;
-  } else if (!acc || (!acc.refresh && !acc.access)) {
-    odPill = acc ? pill('todo', 'À reconnecter') : pill('todo', 'Non connecté');
-    odBody = `${acc ? 'La session a expiré et la reconnexion automatique n’a pas marché.' : 'Connectez votre compte Microsoft pour tester la sauvegarde.'} Cochez « Rester connecté » sur la page Microsoft.
-      <button class="btn primary" id="btn-login">Se connecter à OneDrive</button>`;
-  } else {
-    odPill = s.od.status === 'ok' ? pill('ok', 'OK') : s.od.status === 'err' ? pill('err', 'Erreur') : s.od.status === 'busy' ? pill('wait', 'Test…') : pill('ok', 'Connecté');
-    odBody = `Compte : <b>${esc(acc.name || acc.email)}</b>${acc.email ? ' · ' + esc(acc.email) : ''}<br>
-      Connecté le ${esc(fdt(acc.connectedAt))} · jeton renouvelé ${esc(ago(acc.refreshedAt))}
-      ${s.od.msg ? `<div class="msg ${s.od.status === 'err' ? 'err' : ''}">${s.od.msg}</div>` : ''}
-      <div class="btns"><button class="btn primary" id="btn-write">Tester une sauvegarde</button><button class="btn" id="btn-refresh">Tester le renouvellement</button></div>
-      <button class="link" id="btn-logout">Se déconnecter</button>`;
-  }
-  cards.push(card('Sauvegarde OneDrive', odPill, odBody));
-
-  const L = readLog();
-  $('#app').innerHTML = `
-    <header class="head"><h1>Trésorerie Perso</h1><span class="ver">Étape 0 · v${esc(VERSION)}</span></header>
-    <p class="intro">Cet écran vérifie que votre iPhone peut faire tourner l’appli. Ouvrez-le <b>depuis l’icône de l’écran d’accueil</b>, puis revenez-y demain : on saura si la reconnexion OneDrive se fait toute seule.</p>
-    <div class="cards">${cards.join('')}</div>
-    ${L.length ? `<section class="journal"><h2>Journal OneDrive</h2><ul>${L.map(e => `<li class="${e.ok ? 'ok' : 'err'}"><time>${esc(fdt(e.t))}</time><span>${esc(e.msg)}</span></li>`).join('')}</ul></section>` : ''}
-    <p class="foot">Les tests n’enregistrent qu’un petit fichier <code>test-connexion.json</code> dans le dossier de l’appli sur OneDrive.</p>`;
-
-  $('#btn-login')?.addEventListener('click', () => od.login());
-  $('#btn-logout')?.addEventListener('click', () => { od.logout(); log(true, 'Déconnexion'); state.od = { status: 'idle', msg: '' }; render(); });
-  $('#btn-write')?.addEventListener('click', testWrite);
-  $('#btn-refresh')?.addEventListener('click', testRefresh);
+/* ---------- Composants ---------- */
+const icAlert = a => esc(a.ic);
+const alertHtml = a => `<button class="alert ${a.lvl}" data-act="${esc(a.act)}"><span class="ic">${icAlert(a)}</span><div><b>${esc(a.t)}</b><span>${esc(a.s)}</span></div></button>`;
+const tagFor = x => x.kind === 'rec' ? `<span class="tag rec">Récurrent</span>` : `<span class="tag ${x.e.type === 'lcn' ? 'lcn' : 'chq'}">${typeL(x.e)}</span>`;
+function rowHtml(x) {
+  const d = x.orig || x.date;
+  let sub = tagFor(x);
+  if (x.late) sub += `<span class="tag late">En retard</span>`;
+  if (x.kind === 'effet') { if (x.e.statut === 'reporte') sub += `<span class="tag">Reporté</span>`; sub += `<span>${x.e.sens === 'recu' ? 'Reçu' : 'Émis'}${x.e.numero ? ' · n° ' + esc(x.e.numero) : ''}</span>`; }
+  else sub += `<span>${esc(freqL(x.r))}${x.r.estime ? ' · estimé' : ''}</span>`;
+  return `<button class="item" data-act="${x.kind === 'effet' ? 'effet:' + x.id : 'rec:' + esc(x.id)}">
+    <span class="dblock ${x.late ? 'late' : ''}"><b>${d.getDate()}</b><small>${fMonthShort(d)}</small></span>
+    <span class="imain"><span class="ilabel">${esc(x.label)}</span><span class="isub">${sub}</span></span>
+    <span class="iamt num ${x.amt < 0 ? 'out' : 'in'}">${money(x.amt, true)}</span></button>`;
 }
-function card(title, p, body) { return `<section class="card"><div class="ch"><h2>${esc(title)}</h2>${p}</div><div class="cb">${body}</div></section>`; }
+function chartSvg(pts) {
+  const W = 340, H = 180, pl = 4, pr = 4, pt = 24, pb = 28;
+  const vals = pts.map(p => p.bal);
+  let mn = Math.min(0, ...vals), mx = Math.max(0, ...vals);
+  const span = (mx - mn) || 1000; mx += span * 0.1; if (mn < 0) mn -= span * 0.12;
+  const x = i => pl + (W - pl - pr) * i / (pts.length - 1);
+  const y = v => pt + (H - pt - pb) * (mx - v) / (mx - mn);
+  let d = `M${x(0).toFixed(1)},${y(vals[0]).toFixed(1)}`;
+  for (let i = 1; i < vals.length; i++) d += ` H${x(i).toFixed(1)} V${y(vals[i]).toFixed(1)}`;
+  const y0 = y(0);
+  const area = d + ` V${y0.toFixed(1)} H${x(0).toFixed(1)} Z`;
+  let iMin = 0, iMax = 0; vals.forEach((v, i) => { if (v < vals[iMin]) iMin = i; if (v > vals[iMax]) iMax = i; });
+  const anchor = xx => xx < 50 ? 'start' : xx > W - 50 ? 'end' : 'middle';
+  const lab = (i, cls, dy) => { const xx = x(i); return `<text class="${cls}" x="${xx.toFixed(1)}" y="${(y(vals[i]) + dy).toFixed(1)}" text-anchor="${anchor(xx)}">${money(vals[i])}</text>`; };
+  const ticks = [0, 10, 20, 30].map(i => { const xx = x(i); return `<line x1="${xx}" x2="${xx}" y1="${H - pb + 2}" y2="${H - pb + 6}" stroke="var(--line)"/><text x="${xx.toFixed(1)}" y="${H - 8}" text-anchor="${anchor(xx)}">${i === 0 ? 'Auj.' : fShort(pts[i].d)}</text>`; }).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Solde prévu sur 30 jours">
+    <defs><clipPath id="cpUp"><rect x="0" y="0" width="${W}" height="${y0.toFixed(1)}"/></clipPath><clipPath id="cpDn"><rect x="0" y="${y0.toFixed(1)}" width="${W}" height="${(H - y0).toFixed(1)}"/></clipPath></defs>
+    <path d="${area}" fill="var(--accent-soft)" clip-path="url(#cpUp)"/>
+    <path d="${area}" fill="var(--danger-soft)" clip-path="url(#cpDn)"/>
+    <line x1="${pl}" x2="${W - pr}" y1="${y0.toFixed(1)}" y2="${y0.toFixed(1)}" stroke="var(--muted)" stroke-width="1" stroke-dasharray="4 3"/>
+    <text x="${W - pr}" y="${(y0 - 4).toFixed(1)}" text-anchor="end">0 DH</text>
+    <path d="${d}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" clip-path="url(#cpUp)"/>
+    <path d="${d}" fill="none" stroke="var(--danger)" stroke-width="2" stroke-linejoin="round" clip-path="url(#cpDn)"/>
+    <line x1="${pl}" x2="${W - pr}" y1="${H - pb}" y2="${H - pb}" stroke="var(--line)"/>
+    ${ticks}
+    <circle cx="${x(iMax).toFixed(1)}" cy="${y(vals[iMax]).toFixed(1)}" r="3.5" fill="var(--accent)"/>${lab(iMax, 'v', -8)}
+    ${vals[iMin] < 0 ? `<circle cx="${x(iMin).toFixed(1)}" cy="${y(vals[iMin]).toFixed(1)}" r="3.5" fill="var(--danger)"/>${lab(iMin, 'vneg', 16)}` : ''}
+    <circle cx="${x(vals.length - 1).toFixed(1)}" cy="${y(vals[vals.length - 1]).toFixed(1)}" r="3" fill="var(--surface)" stroke="var(--accent)" stroke-width="2"/>
+  </svg>`;
+}
 
-async function testWrite() {
-  state.od = { status: 'busy', msg: '' }; render();
+/* ---------- Vues ---------- */
+function vBienvenue() {
+  return `<section class="card welcome">
+    <h2 class="h2">Bienvenue</h2>
+    <p>Pour commencer, saisissez le solde actuel de votre compte bancaire, tel qu’il apparaît dans votre appli bancaire. Toutes les prévisions partiront de ce montant.</p>
+    <form data-form="recaler">
+      <label class="field amount"><span>Solde actuel (DH)</span><input id="s-solde" name="solde" type="text" inputmode="decimal" placeholder="0" required></label>
+      <button class="btn primary" type="submit">Commencer</button>
+    </form>
+    <p>Ensuite, ajoutez vos chèques et LCN à venir avec le bouton <b>+</b>, puis vos charges fixes (crédit, abonnements, factures).</p>
+  </section>`;
+}
+function vAccueil() {
+  const A = alerts(S), pts = series(S, 30);
+  let eom = new Date(TODAY.getFullYear(), TODAY.getMonth() + 1, 0);
+  if (diff(eom, TODAY) < 1) eom = new Date(TODAY.getFullYear(), TODAY.getMonth() + 2, 0);
+  const iE = Math.min(30, diff(eom, TODAY));
+  const p7 = pts[7].bal, pE = pts[iE].bal;
+  const per = S.ui.period, to = per === 'jour' ? TODAY : per === 'semaine' ? D(6) : D(29);
+  const L = upcoming(S, to);
+  const out = L.filter(x => x.amt < 0).reduce((s, x) => s - x.amt, 0), inn = L.filter(x => x.amt > 0).reduce((s, x) => s + x.amt, 0);
+  const pLabel = { jour: "aujourd'hui", semaine: 'sur 7 jours', mois: 'sur 30 jours' }[per];
+  const empty = !S.effets.length && !S.recs.length;
+  return `
+  <section class="hero">
+    <div class="label">Solde actuel</div>
+    <div class="big num">${nf.format(S.compte.solde)}<small>DH</small></div>
+    <div class="meta"><span>Recalé ${fRel(S.compte.recalage)}</span>·<button data-act="recaler">Recaler</button></div>
+    <div class="split">
+      <div><span>Prévu dans 7 jours</span><b class="num ${p7 < 0 ? 'neg' : ''}">${money(p7)}</b></div>
+      <div><span>Prévu fin ${eom.toLocaleDateString('fr-FR', { month: 'long' })}</span><b class="num ${pE < 0 ? 'neg' : ''}">${money(pE)}</b></div>
+    </div>
+  </section>
+  ${empty ? `<section class="card welcome"><h2 class="h2">Ajoutez vos premières échéances</h2><p>Touchez <b>+</b> pour saisir un chèque, une LCN ou une charge récurrente. Elles apparaîtront ici avec le total à prévoir.</p><button class="btn primary" data-act="ajouter">Ajouter</button></section>` : ''}
+  ${A.length ? `<section id="alertes"><div class="sechead"><h2 class="h2">À surveiller</h2><span class="note">${A.length} alerte${A.length > 1 ? 's' : ''}</span></div><div class="alerts">${A.map(alertHtml).join('')}</div></section>`
+    : (empty ? '' : `<section class="alerts"><div class="alert ok"><span class="ic">✓</span><div><b>Rien à signaler</b><span>Aucune échéance en retard ni manque de provision.</span></div></div></section>`)}
+  ${empty ? '' : `<section class="card">
+    <div class="seg" role="group" aria-label="Période">
+      <button data-act="period:jour" aria-pressed="${per === 'jour'}">Aujourd'hui</button>
+      <button data-act="period:semaine" aria-pressed="${per === 'semaine'}">7 jours</button>
+      <button data-act="period:mois" aria-pressed="${per === 'mois'}">30 jours</button>
+    </div>
+    <div class="totals">
+      <div class="out"><span>À sortir ${pLabel}</span><b class="num">${money(out)}</b></div>
+      <div class="in"><span>À recevoir ${pLabel}</span><b class="num">${money(inn)}</b></div>
+    </div>
+    <div class="list">${L.length ? L.map(rowHtml).join('') : `<div class="empty">Aucune échéance ${pLabel}.</div>`}</div>
+  </section>
+  <section class="card chart" id="chart">
+    <div class="sechead"><h2 class="h2">Solde prévu sur 30 jours</h2></div>
+    ${chartSvg(pts)}
+    <div class="legend"><span><i style="background:var(--accent)"></i>Solde prévu</span><span><i style="background:var(--danger)"></i>Sous zéro : provision à prévoir</span></div>
+  </section>`}`;
+}
+function vEcheances() {
+  const f = S.ui.filtre;
+  const chips = [['tous', 'Tout'], ['cheque', 'Chèques'], ['lcn', 'LCN'], ['rec', 'Récurrents'], ['passes', 'Historique']]
+    .map(([k, l]) => `<button class="chip" data-act="filtre:${k}" aria-pressed="${f === k}">${l}</button>`).join('');
+  let body = '';
+  if (f === 'passes') {
+    const P = S.effets.filter(e => !isOpen(e)).sort((a, b) => b.date - a.date);
+    body = `<section class="card"><div class="list">${P.length ? P.map(e => `<button class="item" data-act="effet:${e.id}">
+      <span class="dblock"><b>${e.date.getDate()}</b><small>${fMonthShort(e.date)}</small></span>
+      <span class="imain"><span class="ilabel">${esc(e.tiers)}</span><span class="isub"><span class="tag ${e.type === 'lcn' ? 'lcn' : 'chq'}">${typeL(e)}</span><span class="tag ${e.statut === 'debite' ? 'ok' : 'rej'}">${e.statut === 'debite' ? (e.sens === 'recu' ? 'Encaissé' : 'Débité') : 'Rejeté'}</span></span></span>
+      <span class="iamt num">${money(e.sens === 'emis' ? -e.montant : e.montant, true)}</span></button>`).join('') : '<div class="empty">Aucun effet passé pour l’instant.</div>'}</div></section>`;
+  } else {
+    let L = upcoming(S, D(90));
+    if (f === 'cheque') L = L.filter(x => x.kind === 'effet' && x.e.type === 'cheque');
+    if (f === 'lcn') L = L.filter(x => x.kind === 'effet' && x.e.type === 'lcn');
+    if (f === 'rec') L = L.filter(x => x.kind === 'rec');
+    // Effets au-delà de 90 jours (LCN lointaines) : affichés aussi
+    if (f !== 'rec') S.effets.filter(e => isOpen(e) && e.date > D(90) && (f === 'tous' || e.type === f)).sort((a, b) => a.date - b.date)
+      .forEach(e => L.push({ kind: 'effet', id: e.id, date: e.date, orig: e.date, late: false, amt: e.sens === 'emis' ? -e.montant : e.montant, label: e.tiers, e }));
+    const G = [['late', 'En retard'], ['t0', "Aujourd'hui"], ['t1', '7 prochains jours'], ['t2', 'Semaine suivante'], ['t3', 'Dans le mois'], ['t4', 'Plus tard']];
+    const bucket = x => { if (x.late) return 'late'; const n = diff(x.date, TODAY); return n === 0 ? 't0' : n < 7 ? 't1' : n < 14 ? 't2' : n <= 30 ? 't3' : 't4'; };
+    body = G.map(([k, l]) => {
+      const items = L.filter(x => bucket(x) === k); if (!items.length) return '';
+      const tot = items.reduce((s, x) => s + x.amt, 0);
+      return `<section class="card group ${k === 'late' ? 'late' : ''}"><div class="ghead"><b>${l}</b><span class="num">${money(tot, true)}</span></div><div class="list">${items.map(rowHtml).join('')}</div></section>`;
+    }).join('') || `<section class="card"><div class="empty">Aucune échéance à venir. Touchez + pour en ajouter.</div></section>`;
+  }
+  return `<div class="chips" role="group" aria-label="Filtrer">${chips}</div>${body}`;
+}
+function vDepenses() {
+  const mo = S.ui.mois, M = monthStats(S, mo), P = monthStats(S, mo - 1);
+  const dv = P.variable ? Math.round((M.variable - P.variable) / P.variable * 100) : null;
+  const total = (M.variable + M.fixe + M.effets) || 1;
+  const cs = Object.entries(M.byCat).sort((a, b) => b[1] - a[1]);
+  const max = cs.length ? cs[0][1] : 1;
+  let ins = null;
+  cs.forEach(([c, v]) => { const pv = P.byCat[c] || 0; if (pv >= 100) { const pc = Math.round((v - pv) / pv * 100); if (pc >= 30 && (!ins || pc > ins.pc)) ins = { c, pc, v, pv }; } });
+  const prevName = P.s.toLocaleDateString('fr-FR', { month: 'long' });
+  const groups = {}; M.deps.slice().sort((a, b) => b.date - a.date).forEach(d => { const k = key(d.date); (groups[k] = groups[k] || []).push(d); });
+  return `
+  <div class="monthnav"><button data-act="mois:-1" aria-label="Mois précédent">‹</button><b>${fMonth(M.s)}</b><button data-act="mois:1" aria-label="Mois suivant" ${mo >= 0 ? 'disabled' : ''}>›</button></div>
+  <section class="card">
+    <div class="label">Dépenses du quotidien</div>
+    <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-top:4px"><span class="kpi num">${money(M.variable)}</span>
+    ${dv === null ? '' : `<span class="delta ${dv > 0 ? 'up' : 'down'} num">${dv > 0 ? '+' : ''}${dv} % vs ${prevName}</span>`}</div>
+    <div class="stackbar" aria-hidden="true"><i style="width:${M.fixe / total * 100}%;background:var(--accent)"></i><i style="width:${M.effets / total * 100}%;background:var(--info)"></i><i style="width:${M.variable / total * 100}%;background:var(--warn)"></i></div>
+    <div class="legend"><span><i style="background:var(--accent)"></i>Charges fixes ${money(M.fixe)}</span><span><i style="background:var(--info)"></i>Chèques/LCN ${money(M.effets)}</span><span><i style="background:var(--warn)"></i>Quotidien ${money(M.variable)}</span></div>
+  </section>
+  ${ins ? `<div class="insight"><div><b>${esc(cat(ins.c).nom)} : +${ins.pc} %</b> par rapport à ${prevName} (${money(ins.v)} contre ${money(ins.pv)}). C’est le poste qui a le plus augmenté.</div></div>` : ''}
+  <section class="card">
+    <div class="sechead"><h2 class="h2">Par catégorie</h2><span class="note">quotidien</span></div>
+    <div class="bars">${cs.length ? cs.map(([c, v]) => `<div class="bar"><span class="n">${esc(cat(c).nom)}</span><span class="a num">${money(v)}<small>${Math.round(v / M.variable * 100)} %</small></span><span class="t"><i style="width:${v / max * 100}%;background:${esc(cat(c).c)}"></i></span></div>`).join('') : '<div class="empty">Aucune dépense ce mois-ci.</div>'}</div>
+  </section>
+  <button class="btn primary" data-act="form:depense">Ajouter une dépense</button>
+  ${M.deps.length ? `<section class="card">
+    <div class="sechead"><h2 class="h2">Détail</h2><span class="note">${M.deps.length} dépense${M.deps.length > 1 ? 's' : ''}</span></div>
+    ${Object.keys(groups).map(k => { const d = parseKey(k); return `<div class="label" style="margin-top:10px">${fDate(d)}</div><div class="list">${groups[k].map(x => `<button class="item" data-act="dep:${x.id}"><span class="catsq" style="background:${esc(cat(x.cat).c)}">${esc(cat(x.cat).nom.charAt(0))}</span><span class="imain"><span class="ilabel">${esc(x.note || cat(x.cat).nom)}</span><span class="isub"><span>${esc(cat(x.cat).nom)}</span>${x.espece ? '<span class="tag">Espèces</span>' : ''}</span></span><span class="iamt num">${money(-x.montant, true)}</span></button>`).join('')}</div>`; }).join('')}
+  </section>` : ''}`;
+}
+function vReglages() {
+  const acc = od.account();
+  const odState = !od.isConfigured() ? 'Non configuré' : !acc ? 'Non connecté' : (acc.refresh || acc.access) ? 'Connecté · ' + (acc.email || acc.name) : 'À reconnecter';
+  return `
+  <section class="card"><div class="label" style="margin-bottom:4px">Compte</div><div class="rows">
+    <button class="row" data-act="recaler"><div><b>Solde bancaire</b><span>Recalé ${fRel(S.compte.recalage)}. Recalez avec votre relevé de temps en temps.</span></div><span class="val num">${money(S.compte.solde)}</span><span class="go">›</span></button>
+  </div></section>
+  <section class="card"><div class="label" style="margin-bottom:4px">Sauvegarde et export</div><div class="rows">
+    <button class="row" data-act="diag"><div><b>Connexion OneDrive</b><span>${esc(odState)}</span></div><span class="go">›</span></button>
+    <div class="row"><div><b>Sauvegarde automatique</b><span>Arrive à l’étape 2</span></div><span class="soon">Bientôt</span></div>
+    <div class="row"><div><b>Exporter en Excel</b><span>Arrive à l’étape 4</span></div><span class="soon">Bientôt</span></div>
+  </div></section>
+  <section class="card"><div class="sechead"><h2 class="h2">Mes récurrents</h2><button class="more" data-act="form:recurrent">Ajouter</button></div><div class="list">
+    ${S.recs.filter(r => r.actif).map(r => { const nx = occurrences(r, TODAY, D(400))[0]; return `<button class="item" data-act="rec:${esc(r.id)}|${nx ? key(nx) : ''}"><span class="catsq" style="background:${esc(cat(r.cat).c)}">${esc(r.libelle.charAt(0))}</span><span class="imain"><span class="ilabel">${esc(r.libelle)}</span><span class="isub"><span>${esc(freqL(r))}${r.estime ? ' · estimé' : ''}</span></span></span><span class="iamt num ${r.sens === 'sortie' ? 'out' : 'in'}">${money(r.sens === 'sortie' ? -r.montant : r.montant, true)}</span></button>`; }).join('') || '<div class="empty">Aucun récurrent. Ajoutez crédit, loyer, abonnements, factures…</div>'}
+  </div></section>
+  <section class="card"><div class="sechead"><h2 class="h2">Catégories</h2><button class="more" data-act="cat:new">Ajouter</button></div>
+    <div class="catgrid">${S.cats.map(c => `<button class="catchip" data-act="cat:${esc(c.id)}"><i style="background:${esc(c.c)}"></i>${esc(c.nom)}</button>`).join('')}</div>
+  </section>
+  <p class="note">Trésorerie Perso · version ${esc(VERSION)}. Les données sont enregistrées sur ce téléphone.</p>`;
+}
+
+/* ---------- Feuilles ---------- */
+const root = () => $('#sheetroot');
+function openSheet(title, html) {
+  root().innerHTML = `<div class="scrim" data-act="close-scrim"><div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="handle"></div><div class="shead"><h3>${esc(title)}</h3><button class="x" data-act="close" aria-label="Fermer">×</button></div><div id="sheetbody">${html}</div></div></div>`;
+}
+const closeSheet = () => { root().innerHTML = ''; };
+function confirmBox(text, act, label) {
+  const b = $('#confirm'); if (!b) return;
+  b.innerHTML = `<div class="confirmbox"><span>${esc(text)}</span><div class="btnrow"><button class="btn" data-act="confirm-cancel">Annuler</button><button class="btn primary" data-act="${esc(act)}">${esc(label)}</button></div></div>`;
+}
+function chequeArt(e, url) {
+  if (url) return `<div class="cheque"><img src="${url}" alt="Photo du ${typeL(e).toLowerCase()}"></div>`;
+  const lcn = e.type === 'lcn';
+  return `<div class="cheque" aria-label="Aperçu de l’effet">
+    <div class="ct"><span>${lcn ? 'Lettre de change normalisée' : 'Chèque'}</span><span>Échéance ${fShort(e.date)}</span></div>
+    <span class="camt num">${nf.format(e.montant)} DH</span>
+    <div class="cl"><em>${e.sens === 'recu' ? 'Tireur' : (lcn ? 'Bénéficiaire' : 'À l’ordre de')}</em><b>${esc(e.tiers)}</b></div>
+    <div class="cl"><em>Note</em><b>${esc(e.note || '—')}</b></div>
+    <div class="cmicr">⑈ ${esc(e.numero || '0000000')} ⑈</div>
+  </div>`;
+}
+async function sheetEffet(id) {
+  const e = S.effets.find(x => x.id === id); if (!e) return;
+  const url = await photoUrl(e.photoId);
+  const open = isOpen(e);
+  const st = { avenir: 'À venir', reporte: 'Reporté', debite: e.sens === 'recu' ? 'Encaissé' : 'Débité', rejete: 'Rejeté' }[e.statut];
+  openSheet(typeL(e) + (e.sens === 'recu' ? ' reçu' : ' émis'), `
+    ${chequeArt(e, url)}
+    <dl class="kv">
+      <dt>Montant</dt><dd class="num">${money(e.montant)}</dd>
+      <dt>Échéance</dt><dd>${fDate(e.date)} (${fRel(e.date)})</dd>
+      <dt>Statut</dt><dd>${st}${open && e.date < TODAY ? ' · en retard' : ''}</dd>
+      ${e.numero ? `<dt>Numéro</dt><dd class="mono">${esc(e.numero)}</dd>` : ''}
+    </dl>
+    <div class="stack" style="gap:10px">
+    ${open ? `
+      <button class="btn primary" data-act="debite:${e.id}">${e.sens === 'recu' ? 'Marquer encaissé' : 'Marquer débité'}</button>
+      <div class="btnrow"><button class="btn" data-act="reporter:${e.id}">Reporter</button><button class="btn danger" data-act="rejete:${e.id}">Rejeté</button></div>
+      <div id="reportbox"></div>
+      <button class="btn" data-act="form:effet:${e.id}">Modifier</button>` : `<button class="btn" data-act="rouvrir:${e.id}">Remettre à venir</button>`}
+      <button class="btn danger" data-act="ask-del-effet:${e.id}">Supprimer</button>
+      <div id="confirm"></div>
+    </div>`);
+}
+function sheetRec(k) {
+  const i = k.indexOf('|'); const rid = i < 0 ? k : k.slice(0, i), dk = i < 0 ? '' : k.slice(i + 1);
+  const r = S.recs.find(x => x.id === rid); if (!r) return;
+  const d = dk ? parseKey(dk) : null; const past = d && d < TODAY;
+  const conf = S.occ[k];
+  openSheet(r.libelle, `
+    <dl class="kv">
+      <dt>Montant</dt><dd class="num">${money(r.montant)}${r.estime ? ' (estimé)' : ''}</dd>
+      <dt>Fréquence</dt><dd>${esc(freqL(r))}</dd>
+      <dt>Catégorie</dt><dd>${esc(cat(r.cat).nom)}</dd>
+      ${d ? `<dt>${past ? 'Prélèvement' : 'Prochaine fois'}</dt><dd>${fDate(d)} (${fRel(d)})</dd>` : ''}
+      <dt>Sens</dt><dd>${r.sens === 'sortie' ? 'Sortie' : 'Entrée'}</dd>
+    </dl>
+    <div class="stack" style="gap:10px">
+    ${past && r.estime && !conf ? `<form data-form="confirm" data-k="${esc(k)}"><label class="field amount"><span>Montant réel prélevé</span><input id="f-reel" name="reel" type="text" inputmode="decimal" value="${r.montant}" required></label><button class="btn primary" type="submit">Confirmer le montant</button></form>` : ''}
+    ${!past && d ? `<button class="btn primary" data-act="recdebite:${esc(k)}">${r.sens === 'sortie' ? 'Marquer prélevé' : 'Marquer reçu'}</button>` : ''}
+    <button class="btn" data-act="form:recurrent:${esc(r.id)}">Modifier</button>
+    <button class="btn danger" data-act="ask-stop-rec:${esc(r.id)}">Arrêter ce récurrent</button>
+    <div id="confirm"></div>
+    </div>`);
+}
+function sheetDep(id) {
+  const x = S.deps.find(d => d.id === id); if (!x) return;
+  openSheet(x.note || cat(x.cat).nom, `
+    <dl class="kv"><dt>Montant</dt><dd class="num">${money(x.montant)}</dd><dt>Date</dt><dd>${fDate(x.date)}</dd><dt>Catégorie</dt><dd>${esc(cat(x.cat).nom)}</dd><dt>Paiement</dt><dd>${x.espece ? 'Espèces' : 'Compte bancaire'}</dd></dl>
+    <div class="stack" style="gap:10px"><button class="btn danger" data-act="ask-del-dep:${x.id}">Supprimer</button><div id="confirm"></div></div>`);
+}
+function sheetAjouter() {
+  const ic = (bg, fg, path) => `<span class="ci" style="background:var(${bg});color:var(${fg})"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${path}</svg></span>`;
+  openSheet('Ajouter', `<div class="stack" style="gap:10px">
+    <button class="choice" data-act="form:effet">${ic('--accent-soft', '--accent', '<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 14h6M15 10.5h3"/>')}<div><b>Chèque ou LCN</b><span>Montant, échéance, bénéficiaire, photo</span></div></button>
+    <button class="choice" data-act="form:recurrent">${ic('--warn-soft', '--warn', '<path d="M4 12a8 8 0 0 1 14-5.3M20 12a8 8 0 0 1-14 5.3"/><path d="M18 3v4h-4M6 21v-4h4"/>')}<div><b>Charge récurrente</b><span>Prélèvement, abonnement, loyer, crédit, salaire</span></div></button>
+    <button class="choice" data-act="form:depense">${ic('--info-soft', '--info', '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>')}<div><b>Dépense du jour</b><span>Montant et catégorie, en deux taps</span></div></button>
+  </div>`);
+}
+const radio = (name, value, label, checked) => `<label><input type="radio" name="${name}" value="${value}" ${checked ? 'checked' : ''}><span>${label}</span></label>`;
+function catPicker(sel) { return `<div class="catpick">${S.cats.map(c => `<label><input type="radio" name="cat" value="${esc(c.id)}" ${c.id === sel ? 'checked' : ''}><span><i style="background:${esc(c.c)}">${esc(c.nom.charAt(0))}</i>${esc(c.nom)}</span></label>`).join('')}</div>`; }
+async function formEffet(id) {
+  const e = id ? S.effets.find(x => x.id === id) : null;
+  const url = e ? await photoUrl(e.photoId) : null;
+  openSheet(e ? 'Modifier' : 'Nouveau chèque ou LCN', `<form data-form="effet" data-id="${e ? esc(e.id) : ''}">
+    <div class="seg">${radio('type', 'cheque', 'Chèque', !e || e.type === 'cheque')}${radio('type', 'lcn', 'LCN', e && e.type === 'lcn')}</div>
+    <div class="seg">${radio('sens', 'emis', 'Je paie (émis)', !e || e.sens === 'emis')}${radio('sens', 'recu', 'Je reçois', e && e.sens === 'recu')}</div>
+    <label class="field amount"><span>Montant (DH)</span><input id="f-montant" name="montant" type="text" inputmode="decimal" placeholder="0" value="${e ? e.montant : ''}" required></label>
+    <div class="two"><label class="field"><span>Échéance</span><input id="f-date" name="date" type="date" value="${key(e ? e.date : D(7))}" required></label><label class="field"><span>Numéro</span><input id="f-num" name="numero" inputmode="numeric" placeholder="Facultatif" value="${e ? esc(e.numero || '') : ''}"></label></div>
+    <label class="field"><span>Bénéficiaire ou tireur</span><input id="f-tiers" name="tiers" placeholder="Ex. fournisseur, propriétaire…" value="${e ? esc(e.tiers) : ''}" required></label>
+    <div class="photo"><img id="f-prev" alt="" ${url ? `src="${url}"` : 'hidden'}><label class="btn" for="f-photo">${url ? 'Changer la photo' : 'Prendre une photo'}</label><input id="f-photo" type="file" accept="image/*" hidden></div>
+    <label class="field"><span>Note</span><input id="f-note" name="note" placeholder="Facultatif" value="${e ? esc(e.note || '') : ''}"></label>
+    <button class="btn primary" type="submit">Enregistrer</button>
+  </form>`);
+}
+function formRecurrent(id) {
+  const r = id ? S.recs.find(x => x.id === id) : null;
+  const nx = r ? (occurrences(r, TODAY, D(400))[0] || r.start) : D(5);
+  openSheet(r ? 'Modifier le récurrent' : 'Nouvelle charge récurrente', `<form data-form="recurrent" data-id="${r ? esc(r.id) : ''}">
+    <div class="seg">${radio('sens', 'sortie', 'Sortie', !r || r.sens === 'sortie')}${radio('sens', 'entree', 'Entrée', r && r.sens === 'entree')}</div>
+    <label class="field"><span>Libellé</span><input id="r-lib" name="libelle" placeholder="Ex. crédit, loyer, abonnement, salaire…" value="${r ? esc(r.libelle) : ''}" required></label>
+    <label class="field amount"><span>Montant (DH)</span><input id="r-montant" name="montant" type="text" inputmode="decimal" placeholder="0" value="${r ? r.montant : ''}" required></label>
+    <div class="seg">${radio('estime', '0', 'Montant fixe', !r || !r.estime)}${radio('estime', '1', 'Montant estimé', r && r.estime)}</div>
+    <div class="two"><label class="field"><span>Fréquence</span><select id="r-freq" name="freq">${Object.entries({ mensuel: 'Chaque mois', hebdo: 'Chaque semaine', trimestriel: 'Tous les 3 mois', annuel: 'Chaque année' }).map(([v, l]) => `<option value="${v}" ${r && r.freq === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label class="field"><span>Prochaine date</span><input id="r-date" name="date" type="date" value="${key(nx)}" required></label></div>
+    <div class="field"><span>Catégorie</span>${catPicker(r ? r.cat : 'abo')}</div>
+    <button class="btn primary" type="submit">Enregistrer</button>
+  </form>`);
+}
+function formDepense() {
+  openSheet('Nouvelle dépense', `<form data-form="depense">
+    <label class="field amount"><span>Montant (DH)</span><input id="d-montant" name="montant" type="text" inputmode="decimal" placeholder="0" required></label>
+    <div class="field"><span>Catégorie</span>${catPicker('alim')}</div>
+    <div class="two"><label class="field"><span>Date</span><input id="d-date" name="date" type="date" value="${key(TODAY)}" required></label><label class="field"><span>Note</span><input id="d-note" name="note" placeholder="Facultatif"></label></div>
+    <div class="toggle-row"><div><b>Payé en espèces</b><span>Ne sera pas déduit du solde bancaire</span></div><label class="switch"><input type="checkbox" id="d-esp" name="espece" aria-label="Payé en espèces"><i></i></label></div>
+    <button class="btn primary" type="submit">Enregistrer</button>
+  </form>`);
+}
+function sheetRecaler() {
+  openSheet('Recaler le solde', `<form data-form="recaler">
+    <p class="note" style="margin:0">Saisissez le solde affiché par votre banque aujourd’hui. Les prévisions repartiront de ce montant.</p>
+    <label class="field amount"><span>Solde réel (DH)</span><input id="s-solde" name="solde" type="text" inputmode="decimal" value="${S.compte.solde}" required></label>
+    <button class="btn primary" type="submit">Enregistrer</button>
+  </form>`);
+}
+function sheetCat(id) {
+  const c = id === 'new' ? { id: 'new', nom: '', c: '#4A7C59' } : cat(id);
+  const used = id !== 'new' && (S.deps.some(d => d.cat === id) || S.recs.some(r => r.cat === id));
+  openSheet(id === 'new' ? 'Nouvelle catégorie' : 'Modifier la catégorie', `<form data-form="cat" data-id="${esc(c.id)}">
+    <label class="field"><span>Nom</span><input id="c-nom" name="nom" value="${esc(c.nom)}" required></label>
+    <label class="field"><span>Couleur</span><input id="c-col" name="c" type="color" value="${esc(c.c)}" style="height:48px;padding:4px"></label>
+    <button class="btn primary" type="submit">Enregistrer</button>
+  </form>
+  ${id !== 'new' && !used && id !== 'div' ? `<div class="stack" style="gap:10px;margin-top:10px"><button class="btn danger" data-act="ask-del-cat:${esc(id)}">Supprimer la catégorie</button><div id="confirm"></div></div>` : ''}`);
+}
+function sheetAlertes() {
+  const A = S.compte ? alerts(S) : [];
+  openSheet('Alertes', A.length ? `<div class="alerts">${A.map(alertHtml).join('')}</div>` : '<div class="empty">Rien à signaler.</div>');
+}
+function sheetDiag(msg) {
+  const acc = od.account(); const L = readLog();
+  let body = '';
+  if (!od.isConfigured()) body = '<p class="note">L’ID d’application Microsoft n’est pas renseigné.</p>';
+  else if (!acc || (!acc.refresh && !acc.access)) body = `<p class="note" style="margin-top:0">${acc ? 'La session a expiré et la reconnexion automatique n’a pas marché.' : 'Connectez votre compte Microsoft.'} Cochez « Rester connecté » sur la page Microsoft.</p><button class="btn primary" data-act="od-login">Se connecter à OneDrive</button>`;
+  else body = `<dl><dt>Compte</dt><dd>${esc(acc.email || acc.name)}</dd><dt>Connecté le</dt><dd>${esc(fdt(acc.connectedAt))}</dd><dt>Jeton renouvelé</dt><dd>${esc(ago(acc.refreshedAt))}</dd></dl>
+    <div class="btnrow"><button class="btn primary" data-act="od-write">Tester une sauvegarde</button><button class="btn" data-act="od-refresh">Tester le renouvellement</button></div>
+    <button class="btn" style="margin-top:10px" data-act="od-logout">Se déconnecter</button>`;
+  openSheet('Connexion OneDrive', `<div class="diag">${msg ? `<div class="msg ${msg.err ? 'err' : ''}" style="margin-bottom:12px">${esc(msg.text)}</div>` : ''}${body}
+    ${L.length ? `<div class="label" style="margin-top:16px">Journal</div><ul class="journal">${L.map(e => `<li class="${e.ok ? 'ok' : 'err'}"><time>${esc(fdt(e.t))}</time><span>${esc(e.msg)}</span></li>`).join('')}</ul>` : ''}</div>`);
+}
+
+/* ---------- Rendu ---------- */
+function render() {
+  const t = S.ui.tab;
+  const welcome = !S.compte;
+  $('#ttl').innerHTML = (welcome ? 'Trésorerie' : { accueil: 'Trésorerie', echeances: 'Échéances', depenses: 'Dépenses', reglages: 'Réglages' }[t]) + `<span class="date">${TODAY.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}</span>`;
+  $('#view').innerHTML = welcome ? vBienvenue() : t === 'accueil' ? vAccueil() : t === 'echeances' ? vEcheances() : t === 'depenses' ? vDepenses() : vReglages();
+  $('.tabs').hidden = welcome;
+  document.querySelectorAll('.tab').forEach(b => { if (b.dataset.act === 'tab:' + t) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+  const n = welcome ? 0 : alerts(S).filter(a => a.lvl === 'danger' || a.lvl === 'warn').length;
+  const bc = $('#bellc'); bc.textContent = n; bc.hidden = !n;
+}
+let tt;
+function toast(msg) { const el = $('#toast'); el.textContent = msg; el.hidden = false; clearTimeout(tt); tt = setTimeout(() => { el.hidden = true; }, 3400); }
+function go(tab) { S.ui.tab = tab; closeSheet(); render(); window.scrollTo(0, 0); }
+
+/* ---------- Actions ---------- */
+const sensAmt = (sens, m) => (sens === 'emis' || sens === 'sortie') ? -m : m;
+async function onClick(ev) {
+  const t = ev.target.closest('[data-act]'); if (!t) return;
+  const act = t.dataset.act; const i = act.indexOf(':');
+  const a = i < 0 ? act : act.slice(0, i), arg = i < 0 ? '' : act.slice(i + 1);
+  if (a === 'close-scrim') { if (ev.target === t) closeSheet(); return; }
+  switch (a) {
+    case 'tab': go(arg); break;
+    case 'close': closeSheet(); break;
+    case 'period': S.ui.period = arg; render(); break;
+    case 'filtre': S.ui.filtre = arg; render(); break;
+    case 'mois': S.ui.mois = Math.min(0, S.ui.mois + Number(arg)); render(); break;
+    case 'alertes': sheetAlertes(); break;
+    case 'chart': closeSheet(); if (S.ui.tab !== 'accueil') go('accueil'); setTimeout(() => { const c = $('#chart'); if (c) c.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 30); break;
+    case 'effet': sheetEffet(arg); break;
+    case 'rec': sheetRec(arg); break;
+    case 'dep': sheetDep(arg); break;
+    case 'ajouter': sheetAjouter(); break;
+    case 'form': { const j = arg.indexOf(':'); const f = j < 0 ? arg : arg.slice(0, j), id = j < 0 ? null : arg.slice(j + 1); ({ effet: formEffet, recurrent: formRecurrent, depense: formDepense })[f](id); break; }
+    case 'recaler': sheetRecaler(); break;
+    case 'cat': sheetCat(arg); break;
+    case 'diag': sheetDiag(); break;
+    case 'confirm-cancel': $('#confirm').innerHTML = ''; break;
+    case 'debite': { const e = S.effets.find(x => x.id === arg); e.statut = 'debite'; e.dateStatut = TODAY; S.compte.solde += sensAmt(e.sens, e.montant); persist(store.save('effets', e)); saveCompte(); closeSheet(); render(); toast((e.sens === 'recu' ? 'Encaissé' : 'Débité') + ' : ' + money(e.montant) + '. Solde mis à jour.'); break; }
+    case 'rejete': { const e = S.effets.find(x => x.id === arg); e.statut = 'rejete'; e.dateStatut = TODAY; persist(store.save('effets', e)); closeSheet(); render(); toast('Marqué rejeté. Il ne compte plus dans les prévisions.'); break; }
+    case 'rouvrir': { const e = S.effets.find(x => x.id === arg); if (e.statut === 'debite') { S.compte.solde -= sensAmt(e.sens, e.montant); saveCompte(); } e.statut = 'avenir'; e.dateStatut = null; persist(store.save('effets', e)); closeSheet(); render(); toast('Remis à venir.'); break; }
+    case 'reporter': $('#reportbox').innerHTML = `<form data-form="reporter" data-id="${esc(arg)}"><label class="field"><span>Nouvelle échéance</span><input id="rp-date" name="date" type="date" value="${key(D(15))}" required></label><button class="btn primary" type="submit">Reporter</button></form>`; break;
+    case 'ask-del-effet': confirmBox('Supprimer définitivement cet effet ? Le solde ne change pas.', 'del-effet:' + arg, 'Supprimer'); break;
+    case 'del-effet': { const e = S.effets.find(x => x.id === arg); S.effets = S.effets.filter(x => x.id !== arg); persist(store.remove('effets', arg)); if (e && e.photoId) persist(store.removePhoto(e.photoId)); closeSheet(); render(); toast('Effet supprimé.'); break; }
+    case 'recdebite': { const rid = arg.split('|')[0]; const r = S.recs.find(x => x.id === rid); S.occ[arg] = { id: arg, statut: 'debite', montant: r.montant }; S.compte.solde += sensAmt(r.sens, r.montant); persist(store.save('occurrences', S.occ[arg])); saveCompte(); closeSheet(); render(); toast(r.libelle + ' : ' + money(r.montant) + (r.sens === 'sortie' ? ' prélevé.' : ' reçu.') + ' Solde mis à jour.'); break; }
+    case 'ask-stop-rec': confirmBox('Arrêter ce récurrent ? Il disparaît des prévisions. Les statistiques des mois passés le gardent.', 'stop-rec:' + arg, 'Arrêter'); break;
+    case 'stop-rec': { const r = S.recs.find(x => x.id === arg); r.fin = addDaysSafe(TODAY, -1); r.actif = false; persist(store.save('recurrents', r)); closeSheet(); render(); toast(r.libelle + ' arrêté.'); break; }
+    case 'ask-del-dep': confirmBox('Supprimer cette dépense ?' + (S.deps.find(d => d.id === arg)?.espece ? '' : ' Le montant sera rajouté au solde.'), 'del-dep:' + arg, 'Supprimer'); break;
+    case 'del-dep': { const x = S.deps.find(d => d.id === arg); S.deps = S.deps.filter(d => d.id !== arg); if (!x.espece) { S.compte.solde += x.montant; saveCompte(); } persist(store.remove('depenses', arg)); closeSheet(); render(); toast('Dépense supprimée.'); break; }
+    case 'ask-del-cat': confirmBox('Supprimer cette catégorie ?', 'del-cat:' + arg, 'Supprimer'); break;
+    case 'del-cat': S.cats = S.cats.filter(c => c.id !== arg); persist(store.remove('categories', arg)); closeSheet(); render(); toast('Catégorie supprimée.'); break;
+    case 'od-login': od.login(); break;
+    case 'od-logout': od.logout(); log(true, 'Déconnexion'); sheetDiag(); render(); break;
+    case 'od-write': await odWrite(); break;
+    case 'od-refresh': await odRefresh(); break;
+  }
+}
+const addDaysSafe = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+
+async function onSubmit(ev) {
+  ev.preventDefault();
+  const f = ev.target, fd = new FormData(f), k = f.dataset.form;
+  const num = n => Math.abs(toNumber(fd.get(n)));
+  const btn = f.querySelector('[type=submit]'); if (btn) btn.disabled = true;
   try {
-    const payload = JSON.stringify({ test: 'Trésorerie Perso', date: new Date().toISOString(), ouvertures: state.idb && state.idb.count }, null, 2);
+    if (k === 'effet') {
+      const m = num('montant'); if (!m) throw new Error('Indiquez un montant.');
+      const id = f.dataset.id; const prev = id ? S.effets.find(x => x.id === id) : null;
+      const e = prev || { id: uid(), statut: 'avenir', creeLe: Date.now() };
+      Object.assign(e, { type: fd.get('type'), sens: fd.get('sens'), montant: m, date: parseKey(fd.get('date')), tiers: String(fd.get('tiers')).trim(), numero: String(fd.get('numero') || '').trim(), note: String(fd.get('note') || '').trim() });
+      const file = $('#f-photo').files[0];
+      if (file) { const blob = await compress(file); const pid = e.photoId || uid(); await store.savePhoto(pid, blob); if (photoUrls[pid]) { URL.revokeObjectURL(photoUrls[pid]); delete photoUrls[pid]; } e.photoId = pid; }
+      if (!prev) S.effets.push(e);
+      await store.save('effets', e); closeSheet(); render(); toast(prev ? 'Modifié.' : 'Enregistré. ' + (e.sens === 'emis' ? 'À prévoir ' : 'À recevoir ') + fRel(e.date) + '.');
+    }
+    if (k === 'recurrent') {
+      const m = num('montant'); if (!m) throw new Error('Indiquez un montant.');
+      const d = parseKey(fd.get('date'));
+      const id = f.dataset.id; const prev = id ? S.recs.find(x => x.id === id) : null;
+      const r = prev || { id: uid(), actif: true, creeLe: Date.now() };
+      Object.assign(r, { libelle: String(fd.get('libelle')).trim(), cat: fd.get('cat') || 'div', montant: m, sens: fd.get('sens'), freq: fd.get('freq'), jour: d.getDate(), start: d, estime: fd.get('estime') === '1' });
+      if (!prev) S.recs.push(r);
+      await store.save('recurrents', r); closeSheet(); render(); toast(prev ? 'Récurrent modifié.' : 'Récurrent ajouté. Il apparaît dans vos échéances.');
+    }
+    if (k === 'depense') {
+      const m = num('montant'); if (!m) throw new Error('Indiquez un montant.');
+      const esp = !!fd.get('espece');
+      const x = { id: uid(), date: parseKey(fd.get('date')), cat: fd.get('cat') || 'div', montant: m, note: String(fd.get('note') || '').trim(), espece: esp, creeLe: Date.now() };
+      S.deps.push(x); if (!esp) { S.compte.solde -= m; saveCompte(); }
+      await store.save('depenses', x); closeSheet(); render(); toast('Dépense ajoutée : ' + money(m) + (esp ? ' en espèces.' : '. Déduite du solde.'));
+    }
+    if (k === 'recaler') {
+      const first = !S.compte;
+      S.compte = { ...(S.compte || { creeLe: Date.now() }), solde: toNumber(fd.get('solde')), recalage: TODAY };
+      await store.save('meta', { id: 'compte', ...S.compte }); closeSheet(); render(); toast(first ? 'C’est parti. Ajoutez vos échéances avec +.' : 'Solde recalé. Les prévisions sont à jour.');
+    }
+    if (k === 'reporter') { const e = S.effets.find(x => x.id === f.dataset.id); e.date = parseKey(fd.get('date')); e.statut = 'reporte'; await store.save('effets', e); closeSheet(); render(); toast('Reporté au ' + fDate(e.date) + '.'); }
+    if (k === 'confirm') {
+      const rid = f.dataset.k.split('|')[0]; const r = S.recs.find(x => x.id === rid); const v = num('reel');
+      S.occ[f.dataset.k] = { id: f.dataset.k, statut: 'confirme', montant: v }; r.montant = v;
+      await Promise.all([store.save('occurrences', S.occ[f.dataset.k]), store.save('recurrents', r)]);
+      closeSheet(); render(); toast('Montant confirmé : ' + money(v) + '. Les prochaines estimations sont ajustées.');
+    }
+    if (k === 'cat') {
+      const id = f.dataset.id; let c;
+      if (id === 'new') { c = { id: uid(), nom: String(fd.get('nom')).trim(), c: fd.get('c'), ordre: S.cats.length }; S.cats.push(c); }
+      else { c = cat(id); c.nom = String(fd.get('nom')).trim(); c.c = fd.get('c'); }
+      await store.save('categories', c); closeSheet(); render(); toast('Catégorie enregistrée.');
+    }
+  } catch (e) { toast(e.message); if (btn) btn.disabled = false; }
+}
+function onChange(ev) {
+  if (ev.target.id === 'f-photo' && ev.target.files && ev.target.files[0]) {
+    const p = $('#f-prev'); p.src = URL.createObjectURL(ev.target.files[0]); p.hidden = false;
+  }
+}
+
+/* ---------- OneDrive (diagnostic) ---------- */
+async function odWrite() {
+  try {
+    const payload = JSON.stringify({ test: 'Trésorerie Perso', date: new Date().toISOString() }, null, 2);
     await od.writeFile('test-connexion.json', payload);
     const back = await od.readFile('test-connexion.json');
     if (back.trim() !== payload.trim()) throw new Error('Le fichier relu ne correspond pas.');
-    const folder = await od.appFolder().catch(() => null);
-    const where = folder && folder.name ? `OneDrive › Applications › ${esc(folder.name)}` : 'le dossier de l’appli sur OneDrive';
-    state.od = { status: 'ok', msg: `Fichier écrit puis relu dans <b>${where}</b>.` };
-    log(true, 'Sauvegarde test réussie');
-  } catch (e) {
-    state.od = { status: 'err', msg: esc(e.message) };
-    log(false, 'Sauvegarde test : ' + e.message);
-  }
-  render();
+    log(true, 'Sauvegarde test réussie'); sheetDiag({ text: 'Fichier écrit puis relu dans OneDrive.' });
+  } catch (e) { log(false, 'Sauvegarde test : ' + e.message); sheetDiag({ text: e.message, err: true }); }
 }
-async function testRefresh() {
-  state.od = { status: 'busy', msg: '' }; render();
+async function odRefresh() {
   try {
     const t = await od.getToken({ forceRefresh: true });
-    if (!t) { log(false, 'Renouvellement impossible : jeton expiré'); return autoReconnect(true); }
-    state.od = { status: 'ok', msg: 'Jeton renouvelé sans vous redemander de mot de passe.' };
-    log(true, 'Renouvellement du jeton réussi');
-  } catch (e) {
-    state.od = { status: 'err', msg: esc(e.message) };
-    log(false, 'Renouvellement : ' + e.message);
-  }
-  render();
+    if (!t) { log(false, 'Renouvellement impossible : jeton expiré'); autoReconnect(true); return; }
+    log(true, 'Renouvellement du jeton réussi'); sheetDiag({ text: 'Jeton renouvelé sans redemander de mot de passe.' });
+  } catch (e) { log(false, 'Renouvellement : ' + e.message); sheetDiag({ text: e.message, err: true }); }
 }
-
-// Si le jeton de renouvellement a expiré (24 h), tente un aller-retour silencieux chez Microsoft.
-// Une seule tentative toutes les 10 minutes pour éviter une boucle.
+// Jeton de renouvellement expiré (24 h) : aller-retour silencieux chez Microsoft, au plus une fois par 10 minutes.
 function autoReconnect(force) {
   const k = 'od.silentAt'; let last = 0;
-  try { last = Number(sessionStorage.getItem(k) || localStorage.getItem(k) || 0); } catch { /* */ }
+  try { last = Number(localStorage.getItem(k) || 0); } catch { /* */ }
   if (!force && Date.now() - last < 10 * 60000) return false;
   try { localStorage.setItem(k, String(Date.now())); } catch { /* */ }
   od.login({ silent: true });
   return true;
 }
 
+/* ---------- Démarrage ---------- */
 async function start() {
-  state.install = !!(navigator.standalone || matchMedia('(display-mode: standalone)').matches);
-  render();
+  document.addEventListener('click', onClick);
+  document.addEventListener('submit', onSubmit);
+  document.addEventListener('change', onChange);
+  document.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeSheet(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && refreshToday()) render(); });
 
-  // Retour de la page de connexion Microsoft
+  let odMsg = null;
   try {
     const r = await od.handleRedirect();
-    if (r && r.tokens) { log(true, r.silent ? 'Reconnexion automatique réussie' : 'Connexion à OneDrive'); state.od = { status: 'idle', msg: r.silent ? 'Reconnecté automatiquement, sans saisie.' : 'Connecté. Lancez « Tester une sauvegarde ».' }; }
-    if (r && r.silentFailed) { log(false, 'Reconnexion automatique impossible (' + r.reason + ')'); }
-  } catch (e) { log(false, 'Connexion : ' + e.message); state.od = { status: 'err', msg: esc(e.message) }; }
+    if (r && r.tokens) { log(true, r.silent ? 'Reconnexion automatique réussie' : 'Connexion à OneDrive'); if (!r.silent) odMsg = { text: 'Connecté à OneDrive.' }; }
+    if (r && r.silentFailed) log(false, 'Reconnexion automatique impossible (' + r.reason + ')');
+  } catch (e) { log(false, 'Connexion : ' + e.message); odMsg = { text: e.message, err: true }; }
 
-  // Hors connexion
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js').then(() => navigator.serviceWorker.ready).then(() => { state.sw = true; render(); }).catch(() => { state.sw = false; render(); });
-  } else state.sw = false;
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => { /* hors connexion indisponible */ });
+  try { if (navigator.storage && navigator.storage.persist && !(await navigator.storage.persisted())) await navigator.storage.persist(); } catch { /* */ }
 
-  // Stockage local
-  try {
-    const m = (await db.get('meta', 'ouvertures')) || { id: 'ouvertures', count: 0, first: Date.now() };
-    m.count += 1; await db.put('meta', m); state.idb = m;
-  } catch { state.idb = false; }
-
-  // Stockage protégé
-  try { state.persist = navigator.storage && navigator.storage.persist ? ((await navigator.storage.persisted()) || (await navigator.storage.persist())) : false; } catch { state.persist = false; }
+  try { Object.assign(S, await store.loadAll()); }
+  catch (e) { $('#view').innerHTML = `<section class="card"><b>Impossible d’ouvrir les données.</b><p class="note">${esc(e.message)}</p></section>`; return; }
   render();
+  if (odMsg) { S.ui.tab = 'reglages'; render(); sheetDiag(odMsg); }
 
-  // OneDrive : renouvellement automatique au démarrage
   const acc = od.account();
   if (od.isConfigured() && acc) {
-    try {
-      const t = await od.getToken();
-      if (!t && navigator.onLine && autoReconnect(false)) return;
-    } catch (e) { log(false, 'Renouvellement au démarrage : ' + e.message); }
-    render();
+    try { const t = await od.getToken(); if (!t && navigator.onLine) autoReconnect(false); }
+    catch (e) { log(false, 'Renouvellement au démarrage : ' + e.message); }
   }
 }
 start();
