@@ -22,6 +22,7 @@ Maquette cliquable : https://claude.ai/artifact/J67ZvXHaSkvssiZSQoajW8 (fichier 
 | Export | Excel (.xlsx) |
 | Lecture des chèques | **IA Claude** (`claude-opus-5-5`, vision + JSON structuré) à la prise de photo ; clé API saisie dans Réglages, stockée sur le téléphone ; l'utilisateur vérifie avant d'enregistrer |
 | Priorité | Simplicité : 4 onglets, ajout en 3 taps maximum |
+| Dettes | Onglet dédié ; Réglages passe dans un bouton en haut à droite (5 éléments maximum dans la barre du bas) |
 
 ---
 
@@ -31,16 +32,17 @@ Maquette cliquable : https://claude.ai/artifact/J67ZvXHaSkvssiZSQoajW8 (fichier 
 |---|---|
 | **Accueil** | Solde actuel (recalable), solde prévu à 7 jours et en fin de mois, alertes, à sortir / à recevoir (aujourd'hui · 7 j · 30 j), courbe du solde prévu sur 30 jours |
 | **Échéances** | Liste groupée : en retard, aujourd'hui, 7 prochains jours, semaine suivante, dans le mois, plus tard. Filtres : chèques, LCN, récurrents, historique |
-| **+** | Chèque/LCN · Charge récurrente · Dépense du jour |
+| **+** | Chèque/LCN · Charge récurrente · Dépense du jour · Dette |
 | **Dépenses** | Total du mois vs mois précédent, répartition fixe / chèques-LCN / quotidien, barres par catégorie, poste en plus forte hausse, détail par jour |
-| **Réglages** | Solde, sauvegarde OneDrive, restauration, export Excel, rappels Calendrier, récurrents, catégories |
+| **Dettes** | Reste à payer total, liste des dettes en cours (envers qui, commentaire, reste, barre payé / à venir), dettes soldées. Fiche d'une dette : montants, paiements liés, « Ajouter un paiement » (chèque ou LCN, en plusieurs fois, dépense) |
+| **Réglages** (bouton en haut) | Solde, sauvegarde OneDrive, restauration, export Excel, rappels Calendrier, récurrents, catégories |
 
 ---
 
 ## 3. Modèle de données
 
 **Effet** (chèque ou LCN)
-`id, type (cheque|lcn), sens (emis|recu), montant, dateEcheance, tiers, numero?, note?, photoId?, statut (avenir|reporte|debite|rejete), dateStatut?, creeLe, modifieLe`
+`id, type (cheque|lcn), sens (emis|recu), montant, dateEcheance, tiers, numero?, note?, photoId?, statut (avenir|reporte|debite|rejete), dateStatut?, detteId?, creeLe, modifieLe`
 
 **Recurrent**
 `id, libelle, categorieId, montant, estime (bool), sens (sortie|entree), frequence (hebdo|mensuel|trimestriel|annuel), jour, dateDebut, dateFin?, actif, creeLe, modifieLe`
@@ -49,7 +51,11 @@ Maquette cliquable : https://claude.ai/artifact/J67ZvXHaSkvssiZSQoajW8 (fichier 
 `recurrentId, date, statut (debite|confirme), montantReel?`
 
 **Depense**
-`id, montant, categorieId, date, note?, espece (bool), creeLe, modifieLe`
+`id, montant, categorieId, date, note?, espece (bool), detteId?, creeLe, modifieLe`
+
+**Dette** (base locale version 2)
+`id, creancier (personne ou organisme), montant (initial), date, note? (commentaire), creeLe, modifieLe`
+Un chèque ou une LCN **émis**, ou une dépense, rembourse une dette quand il porte son `detteId` (liste déroulante « Lier à une dette » dans les formulaires).
 
 **Categorie**
 `id, nom, couleur, ordre, archivee`
@@ -80,6 +86,14 @@ Solde actuel
 Un effet dont l'échéance est passée mais pas confirmé compte **aujourd'hui** et apparaît « en retard ».
 
 **Récurrents** : le jour est ramené au dernier jour du mois si besoin (ex. 31 → 30 novembre). Un montant estimé confirmé devient la nouvelle estimation.
+
+**Dettes**
+```
+Payé     = chèques/LCN liés débités + dépenses liées
+À venir  = chèques/LCN liés « à venir » ou « reporté »
+Reste    = montant initial − payé − à venir
+```
+Un chèque ou une LCN rejeté ne compte plus. « Couverte » : reste ≤ 0 mais des effets restent à débiter. « Soldée » : payé ≥ montant initial. Supprimer une dette garde ses paiements (sans lien). La dette elle-même ne change pas le solde : seuls ses paiements le font.
 
 **Statistiques du mois**
 - Charges fixes = occurrences des récurrents (sorties) du mois
@@ -171,3 +185,4 @@ Choix : **aucune étape de compilation**. Le code est du JavaScript moderne serv
 | Améliorations (prélèvements automatiques, simulateur, échéancier, solde fin de mois, doublons, numéro suivant, actions rapides, montant d’un mois, recherche, budgets, verrouillage) | ✅ v0.8.0 |
 | Dernière échéance des récurrents (crédits, abonnements) : reste à payer, alerte de fin, fin automatique, Calendrier jusqu’à la fin | ✅ v0.9.0 |
 | Coût annuel des charges récurrentes, dépenses rapides (un tap, refaire), lecture des tickets de caisse, lecture des photos au choix | ✅ v0.10.0 |
+| Dettes : liste par personne ou organisme, paiements liés (chèques, LCN, dépenses), reste à payer, export Excel ; Réglages en haut à droite | ✅ v0.11.0 |
