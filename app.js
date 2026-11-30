@@ -10,7 +10,7 @@ import { buildIcs, rruleFor } from './lib/ics.js';
 import * as lock from './lib/lock.js';
 import {
   nf, money, esc, uid, toNumber, TODAY, refreshToday, D, key, parseKey, diff, fDate, fShort, fMonthShort, fMonth, fRel,
-  typeL, freqL, isOpen, occurrences, occKey, upcoming, series, alerts, monthStats, monthPlan, dueAuto, addDays, finInfo, fLong, detteInfo
+  typeL, freqL, isOpen, occurrences, occKey, upcoming, series, alerts, monthStats, monthPlan, dueAuto, addDays, finInfo, fLong, detteInfo, banks, bankId, scoped
 } from './lib/core.js';
 
 /* ---------- État ---------- */
@@ -20,8 +20,9 @@ let pendingImport = null;
 // Alertes de trésorerie + alertes de sauvegarde
 function allAlerts() {
   if (!S.compte) return [];
-  const A = alerts(S).concat(budgetAlerts());
-  const hasData = S.effets.length || S.recs.length || S.deps.length || S.dettes.length;
+  const X = full();
+  const A = alerts(X).concat(budgetAlerts(X));
+  const hasData = X.effets.length || X.recs.length || X.deps.length || S.dettes.length;
   if (!hasData) return A;
   if (!odConnected()) A.push({ lvl: 'warn', ic: '↑', t: od.account() ? 'Reconnectez OneDrive' : 'Sauvegarde non activée', s: od.account() ? 'La connexion a expiré : vos dernières modifications ne sont pas sauvegardées.' : 'Vos données ne sont que sur ce téléphone. Connectez OneDrive pour les protéger.', act: 'backup' });
   else if (BS.conflict) A.push({ lvl: 'warn', ic: '↑', t: 'Une sauvegarde OneDrive existe déjà', s: 'Choisissez de la restaurer ou de la remplacer.', act: 'backup' });
@@ -34,6 +35,45 @@ const cat = id => S.cats.find(c => c.id === id) || S.cats.find(c => c.id === 'di
 const $ = s => document.querySelector(s);
 const persist = p => p.catch(e => toast('Erreur d’enregistrement : ' + e.message));
 const saveCompte = () => persist(store.save('meta', { id: 'compte', ...S.compte }));
+
+/* ---------- Banques ---------- */
+const B = () => banks(S);
+const bank = id => B().find(b => b.id === id);
+const multi = () => B().length > 1;
+const bankName = x => { const b = bank(bankId(S, x)); return b ? b.nom : ''; };
+const ribShort = r => r ? '…' + String(r).replace(/\s/g, '').slice(-4) : '';
+const bankRec = b => b.recalage ? parseKey(b.recalage) : S.compte.recalage;
+function syncSolde() { if (S.compte && S.compte.banques) S.compte.solde = S.compte.banques.reduce((t, b) => t + b.solde, 0); }
+function addBank(bid, amt) { const b = bank(bid) || B()[0]; if (b) { b.solde += amt; syncSolde(); } else S.compte.solde += amt; }
+// Données d'avant le multi-banque : le solde devient la « Banque principale ».
+function ensureBanques() {
+  if (!S.compte || Array.isArray(S.compte.banques)) return;
+  S.compte.banques = [{ id: uid(), nom: 'Banque principale', rib: '', solde: S.compte.solde || 0, recalage: key(S.compte.recalage || TODAY) }];
+  saveCompte();
+}
+// Banque utilisée la dernière fois pour ce genre d'élément.
+const lastBank = L => bankId(S, L.filter(i => i.banque).sort((a, b) => (b.creeLe || 0) - (a.creeLe || 0))[0]);
+const formBank = fd => bankId(S, { banque: fd.get('banque') });
+const curBank = f => bankId(S, { banque: ((f && f.querySelector('[name=banque]')) || {}).value });
+function bankSelect(sel, label = 'Banque') {
+  if (!multi()) return '';
+  return `<label class="field"><span>${label}</span><select name="banque">${B().map(b => `<option value="${esc(b.id)}" ${b.id === sel ? 'selected' : ''}>${esc(b.nom)}</option>`).join('')}</select></label>`;
+}
+// Filtre par banque : les vues sont calculées sur la banque choisie (les alertes restent globales).
+const filterBank = () => multi() && S.ui.banque ? bank(S.ui.banque) || null : null;
+let RAW = null;
+function withBank(fn) {
+  const fb = filterBank(); if (!fb) return fn();
+  const saved = { compte: S.compte, effets: S.effets, recs: S.recs, deps: S.deps }, v = scoped(S, fb.id);
+  RAW = saved; Object.assign(S, { compte: v.compte, effets: v.effets, recs: v.recs, deps: v.deps });
+  try { return fn(); } finally { Object.assign(S, saved); RAW = null; }
+}
+const full = () => RAW ? { ...S, ...RAW } : S;
+function bankChips() {
+  if (!multi()) return '';
+  const cur = (filterBank() || {}).id || 'all';
+  return `<div class="chips bankchips" role="group" aria-label="Banque">${[['all', 'Toutes les banques'], ...B().map(b => [b.id, b.nom])].map(([id, l]) => `<button class="chip" data-act="banque:${esc(id)}" aria-pressed="${cur === id}">${esc(l)}</button>`).join('')}</div>`;
+}
 const photoUrls = {};
 async function photoUrl(id) { if (!id) return null; if (photoUrls[id]) return photoUrls[id]; const b = await store.getPhoto(id).catch(() => null); if (!b) return null; return (photoUrls[id] = URL.createObjectURL(b)); }
 
@@ -56,7 +96,7 @@ function rowHtml(x) {
   if (x.kind === 'effet' && x.e.statut === 'rejete') sub += `<span class="tag rej">Rejeté</span>`;
   if (x.kind === 'effet' && !x.inDette && getDette(x.e.detteId)) sub += `<span class="tag">Dette</span>`;
   if (x.passe) sub += `<span class="tag">Passé</span>`;
-  if (x.kind === 'effet') { if (x.e.statut === 'reporte') sub += `<span class="tag">Reporté</span>`; sub += `<span>${x.e.sens === 'recu' ? 'Reçu' : 'Émis'}${x.e.numero ? ' · n° ' + esc(x.e.numero) : ''}</span>`; }
+  if (x.kind === 'effet') { if (x.e.statut === 'reporte') sub += `<span class="tag">Reporté</span>`; sub += `<span>${x.e.sens === 'recu' ? 'Reçu' : 'Émis'}${x.e.numero ? ' · n° ' + esc(x.e.numero) : ''}${multi() && !filterBank() ? ' · ' + esc(bankName(x.e)) : ''}</span>`; }
   else { const f = finInfo(x.r, S.occ); if (f && f.last && key(f.last) === key(d)) sub += `<span class="tag ok">Dernière</span>`; sub += `<span>${esc(freqL(x.r))}${x.r.estime ? ' · estimé' : ''}${f && !f.termine ? ' · jusqu’au ' + esc(fLong(f.last || f.fin)) : ''}</span>`; }
   if (x.ajuste) sub += `<span class="tag">Montant ajusté</span>`;
   const quick = x.kind === 'effet' && isOpen(x.e) && diff(x.e.date, TODAY) <= 3;
@@ -104,11 +144,12 @@ function vBienvenue() {
     <h2 class="h2">Bienvenue</h2>
     <p>Pour commencer, saisissez le solde actuel de votre compte bancaire, tel qu’il apparaît dans votre appli bancaire. Toutes les prévisions partiront de ce montant.</p>
     <form data-form="recaler">
+      <label class="field"><span>Nom de la banque</span><input id="s-nom" name="nom" placeholder="Ex. BMCE, CIH, Attijariwafa…"></label>
       <label class="field amount"><span>Solde bancaire (DH)</span><input id="s-solde" name="solde" type="text" inputmode="decimal" placeholder="0" required></label>
       <label class="field amount"><span>Espèces disponibles (DH)</span><input id="s-esp" name="especes" type="text" inputmode="decimal" placeholder="0"></label>
       <button class="btn primary" type="submit">Commencer</button>
     </form>
-    <p>Ensuite, ajoutez vos chèques et LCN à venir avec le bouton <b>+</b>, puis vos charges fixes (crédit, abonnements, factures).</p>
+    <p>Ensuite, ajoutez vos chèques et LCN à venir avec le bouton <b>+</b>, puis vos charges fixes (crédit, abonnements, factures). Vous pourrez ajouter d’autres banques dans Réglages.</p>
   </section>
   <section class="card welcome">
     <h2 class="h2">Vous avez déjà utilisé l’appli ?</h2>
@@ -118,6 +159,15 @@ function vBienvenue() {
     <input id="imp-file" type="file" accept="application/json,.json" hidden>
     <div id="confirm"></div>
   </section>`;
+}
+function heroTop() {
+  const fb = filterBank();
+  if (fb) return `<div class="label">Solde ${esc(fb.nom)}</div>
+    <div class="big num">${nf.format(S.compte.solde)}<small>DH</small></div>
+    <div class="pots"><span>Toutes banques <b class="num">${money(full().compte.solde)}</b></span>${fb.rib ? `<span>RIB <b class="mono">${esc(ribShort(fb.rib))}</b></span>` : ''}</div>`;
+  return `<div class="label">Solde total</div>
+    <div class="big num">${nf.format(S.compte.solde + esp())}<small>DH</small></div>
+    <div class="pots"><span>${multi() ? 'Banques' : 'Banque'} <b class="num">${money(S.compte.solde)}</b></span><span>Espèces <b class="num">${money(esp())}</b></span></div>`;
 }
 function vAccueil() {
   const A = allAlerts(), pts = series(S, 30);
@@ -132,10 +182,8 @@ function vAccueil() {
   const empty = !S.effets.length && !S.recs.length;
   return `
   <section class="hero">
-    <div class="label">Solde total</div>
-    <div class="big num">${nf.format(S.compte.solde + esp())}<small>DH</small></div>
-    <div class="pots"><span>Banque <b class="num">${money(S.compte.solde)}</b></span><span>Espèces <b class="num">${money(esp())}</b></span></div>
-    <div class="meta"><span>Recalé ${fRel(S.compte.recalage)}</span>·<button data-act="recaler">Recaler</button>·<button data-act="mouvement">Dépôt / retrait</button></div>
+    ${heroTop()}
+    <div class="meta"><span>Recalé ${fRel(filterBank() ? bankRec(filterBank()) : S.compte.recalage)}</span>·<button data-act="recaler">Recaler</button>·<button data-act="mouvement">Dépôt / retrait</button></div>
     <button class="simbtn" data-act="simul">Puis-je signer un chèque ou une LCN ?</button>
     <div class="split">
       <div><span>Banque dans 7 jours</span><b class="num ${p7 < 0 ? 'neg' : ''}">${money(p7)}</b></div>
@@ -181,7 +229,7 @@ function finHint() {
   return `${n} ${sel('sens') && sel('sens').value === 'entree' ? 'versement' : 'prélèvement'}${n > 1 ? 's' : ''} restant${n > 1 ? 's' : ''}` + (m ? ` · total ${money(n * m)}` : '') + '.';
 }
 // Dépenses rapides : celles refaites au moins 2 fois ces 4 derniers mois, enregistrées en un tap.
-const favAct = x => 'qdep:' + [x.cat, x.montant, x.espece ? 1 : 0, x.detteId || '', encodeURIComponent(x.note || '')].join('|');
+const favAct = x => 'qdep:' + [x.cat, x.montant, x.espece ? 1 : 0, x.detteId || '', x.espece ? '' : (x.banque || ''), encodeURIComponent(x.note || '')].join('|');
 function favorites() {
   const G = {}, from = D(-120);
   S.deps.filter(d => d.date >= from && (!d.detteId || detteOuverte(d.detteId))).forEach(d => { const k = favAct(d); const g = G[k] = G[k] || { x: d, n: 0, last: 0 }; g.n++; if (d.date > g.last) { g.last = d.date; g.x = d; } });
@@ -237,7 +285,8 @@ function vMois() {
     </button>`;
   }).join('')}</div>`;
 }
-function sheetMois(mo) {
+function sheetMois(mo) { withBank(() => sheetMois0(mo)); }
+function sheetMois0(mo) {
   const p = monthPlan(S, mo);
   const recRow = x => rowHtml({ kind: 'rec', id: x.k, date: x.d, orig: x.d, amt: x.r.sens === 'sortie' ? -x.montant : x.montant, label: x.r.libelle, r: x.r, passe: x.passe });
   const sec = (title, total, items) => items.length ? `<div class="label" style="margin-top:14px">${title} · <span class="num">${money(total)}</span></div><div class="list">${items.join('')}</div>` : '';
@@ -327,7 +376,8 @@ function vReglages() {
   const acc = od.account();
   return `
   <section class="card"><div class="label" style="margin-bottom:4px">Compte</div><div class="rows">
-    <button class="row" data-act="recaler"><div><b>Banque</b><span>Recalé ${fRel(S.compte.recalage)}. Recalez avec votre relevé de temps en temps.</span></div><span class="val num">${money(S.compte.solde)}</span><span class="go">›</span></button>
+    ${B().map(b => `<button class="row" data-act="bank:${esc(b.id)}"><div><b>${esc(b.nom)}</b><span>${b.rib ? 'RIB ' + esc(ribShort(b.rib)) + ' · ' : ''}Recalé ${fRel(bankRec(b))}</span></div><span class="val num">${money(b.solde)}</span><span class="go">›</span></button>`).join('')}
+    <button class="row" data-act="bank:new"><div><b>Ajouter une banque</b><span>Intitulé du compte, RIB et solde</span></div><span class="go">›</span></button>
     <button class="row" data-act="recaler"><div><b>Espèces</b><span>Recalé ${fRel(S.compte.recalageEsp || S.compte.recalage)}. Comptez votre liquide de temps en temps.</span></div><span class="val num">${money(esp())}</span><span class="go">›</span></button>
     <button class="row" data-act="mouvement"><div><b>Dépôt / retrait</b><span>Déposer des espèces à la banque ou retirer au guichet</span></div><span class="go">›</span></button>
   </div></section>
@@ -500,6 +550,7 @@ async function sheetEffet(id) {
       <dt>Statut</dt><dd>${st}${open && e.date < TODAY ? ' · en retard' : ''}</dd>
       ${e.numero ? `<dt>Numéro</dt><dd class="mono">${esc(e.numero)}</dd>` : ''}
       ${detteDl(e.detteId)}
+      ${multi() ? `<dt>Banque</dt><dd>${esc(bankName(e))}</dd>` : ''}
     </dl>
     <div class="stack" style="gap:10px">
     ${open ? `
@@ -524,6 +575,7 @@ function sheetRec(k) {
       <dt>Catégorie</dt><dd>${esc(cat(r.cat).nom)}</dd>
       ${d ? `<dt>${past ? 'Prélèvement' : 'Prochaine fois'}</dt><dd>${fDate(d)} (${fRel(d)})</dd>` : ''}
       <dt>Sens</dt><dd>${r.sens === 'sortie' ? 'Sortie' : 'Entrée'}</dd>
+      ${multi() ? `<dt>Banque</dt><dd>${esc(bankName(r))}</dd>` : ''}
       ${finDl(r)}
       <dt>Automatique</dt><dd>${r.auto === false ? 'Non' : 'Oui, appliqué le jour venu'}</dd>
       ${conf && conf.montant != null && conf.statut !== 'debite' ? `<dt>Ce mois-ci</dt><dd class="num">${money(conf.montant)} (ajusté)</dd>` : ''}
@@ -546,7 +598,7 @@ function sheetDep(id) {
   const x = S.deps.find(d => d.id === id); if (!x) return;
   const field = detteField(getDette(x.detteId) ? x.detteId : '', x.id);
   openSheet(depLabel(x), `
-    <dl class="kv"><dt>Montant</dt><dd class="num">${money(x.montant)}</dd><dt>Date</dt><dd>${fDate(x.date)}</dd><dt>Catégorie</dt><dd>${esc(cat(x.cat).nom)}</dd><dt>Paiement</dt><dd>${x.espece ? 'Espèces' : 'Compte bancaire'}</dd>${detteDl(x.detteId)}</dl>
+    <dl class="kv"><dt>Montant</dt><dd class="num">${money(x.montant)}</dd><dt>Date</dt><dd>${fDate(x.date)}</dd><dt>Catégorie</dt><dd>${esc(cat(x.cat).nom)}</dd><dt>Paiement</dt><dd>${x.espece ? 'Espèces' : multi() ? esc(bankName(x)) : 'Compte bancaire'}</dd>${detteDl(x.detteId)}</dl>
     ${field ? `<form data-form="dep-dette" data-id="${esc(x.id)}" style="margin-bottom:14px">${field}<button class="btn" type="submit">Enregistrer le lien</button></form>` : ''}
     <div class="stack" style="gap:10px"><button class="btn" data-act="${esc(favAct(x))}">Refaire aujourd’hui</button><button class="btn danger" data-act="ask-del-dep:${x.id}">Supprimer</button><div id="confirm"></div></div>`);
   detteHint();
@@ -565,17 +617,18 @@ function sheetAjouter() {
 const radio = (name, value, label, checked) => `<label><input type="radio" name="${name}" value="${value}" ${checked ? 'checked' : ''}><span>${label}</span></label>`;
 function catPicker(sel) { return `<div class="catpick">${S.cats.map(c => `<label><input type="radio" name="cat" value="${esc(c.id)}" ${c.id === sel ? 'checked' : ''}><span><i style="background:${esc(c.c)}">${esc(c.nom.charAt(0))}</i>${esc(c.nom)}</span></label>`).join('')}</div>`; }
 // Numéro suivant du carnet : dernier numéro émis du même type + 1 (zéros conservés).
-function nextNumero(type) {
-  const nums = S.effets.filter(x => x.sens === 'emis' && x.type === type && /^\d+$/.test(x.numero || '')).sort((a, b) => (b.creeLe || 0) - (a.creeLe || 0));
+function nextNumero(type, bid) {
+  const nums = S.effets.filter(x => x.sens === 'emis' && x.type === type && /^\d+$/.test(x.numero || '') && (!bid || !multi() || bankId(S, x) === bid)).sort((a, b) => (b.creeLe || 0) - (a.creeLe || 0));
   if (!nums.length) return '';
   const best = nums.reduce((m, x) => BigInt(x.numero) > BigInt(m.numero) ? x : m, nums[0]).numero;
   return String(BigInt(best) + 1n).padStart(best.length, '0');
 }
-const dupOf = (numero, type, id) => numero ? S.effets.find(x => x.id !== id && x.type === type && x.numero === numero) : null;
+const dupOf = (numero, type, id, bid) => numero ? S.effets.find(x => x.id !== id && x.type === type && x.numero === numero && (!bid || !multi() || bankId(S, x) === bid)) : null;
 async function formEffet(id, defDate, pre = {}) {
   const e = id ? S.effets.find(x => x.id === id) : null;
   const type0 = e ? e.type : (pre.type || 'cheque');
-  const num0 = e ? (e.numero || '') : nextNumero(type0);
+  const bank0 = e ? bankId(S, e) : (pre.banque || (filterBank() || {}).id || lastBank(S.effets));
+  const num0 = e ? (e.numero || '') : nextNumero(type0, bank0);
   const url = e ? await photoUrl(e.photoId) : null;
   pendingPhoto = null;
   const pd = getDette(pre.dette);
@@ -584,6 +637,7 @@ async function formEffet(id, defDate, pre = {}) {
     <div id="ocr-status">${e ? '' : (ocr.hasKey() ? '<p class="note" style="margin:0">Les champs seront remplis automatiquement à partir de la photo. Vérifiez-les avant d’enregistrer.</p>' : '<p class="note" style="margin:0">Astuce : activez la lecture automatique dans Réglages pour remplir les champs à partir de la photo.</p>')}</div>
     <div class="seg">${radio('type', 'cheque', 'Chèque', type0 === 'cheque')}${radio('type', 'lcn', 'LCN', type0 === 'lcn')}</div>
     <div class="seg">${radio('sens', 'emis', 'Je paie (émis)', !e || e.sens === 'emis')}${radio('sens', 'recu', 'Je reçois', e && e.sens === 'recu')}</div>
+    ${bankSelect(bank0, 'Banque concernée')}
     <label class="field amount"><span>Montant (DH)</span><input id="f-montant" name="montant" type="text" inputmode="decimal" placeholder="0" value="${e ? e.montant : (pre.montant || '')}" required></label>
     <div class="two"><label class="field"><span>Échéance</span><input id="f-date" name="date" type="date" value="${key(e ? e.date : (defDate || D(7)))}" required></label><label class="field"><span>Numéro</span><input id="f-num" name="numero" inputmode="numeric" placeholder="Facultatif" value="${esc(num0)}" ${!e && num0 ? 'data-auto="1"' : ''}></label></div>
     ${!e && num0 ? '<p class="note" id="num-hint" style="margin:-6px 0 0">Numéro suivant de votre carnet proposé. Corrigez-le si besoin.</p>' : ''}
@@ -607,6 +661,7 @@ function formRecurrent(id) {
     <label class="field"><span>Prochaine date</span><input id="r-date" name="date" type="date" value="${key(nx)}" required></label></div>
     <label class="field"><span>Dernière échéance (facultatif)</span><input id="r-fin" name="fin" type="date" value="${r && r.fin ? key(r.fin) : ''}"></label>
     <p class="note" id="r-fin-info" style="margin:-4px 0 0">${finHint()}</p>
+    ${bankSelect(r ? bankId(S, r) : ((filterBank() || {}).id || lastBank(S.recs)))}
     <div class="toggle-row"><div><b>Automatique</b><span>Prélevé (ou crédité) sur la banque tout seul le jour venu</span></div><label class="switch"><input type="checkbox" id="r-auto" name="auto" ${!r || r.auto !== false ? 'checked' : ''} aria-label="Automatique"><i></i></label></div>
     <div class="field"><span>Catégorie</span>${catPicker(r ? r.cat : 'abo')}</div>
     <button class="btn primary" type="submit">Enregistrer</button>
@@ -621,6 +676,7 @@ function formDepense(pre) {
     <div class="field"><span>Catégorie</span>${catPicker(pd ? 'div' : 'alim')}</div>
     <div class="two"><label class="field"><span>Date</span><input id="d-date" name="date" type="date" value="${key(TODAY)}" required></label><label class="field"><span>Note</span><input id="d-note" name="note" placeholder="Facultatif"></label></div>
     <div class="toggle-row"><div><b>Payé en espèces</b><span>Déduit de vos espèces au lieu du compte bancaire</span></div><label class="switch"><input type="checkbox" id="d-esp" name="espece" aria-label="Payé en espèces"><i></i></label></div>
+    ${bankSelect(filterBank() ? filterBank().id : lastBank(S.deps), 'Banque (carte ou virement)')}
     <button class="btn primary" type="submit">Enregistrer</button>
   </form>`);
   detteHint();
@@ -628,17 +684,31 @@ function formDepense(pre) {
 function sheetRecaler() {
   openSheet('Recaler les soldes', `<form data-form="recaler">
     <p class="note" style="margin:0">Saisissez le solde affiché par votre banque aujourd’hui et le liquide que vous avez en main. Les prévisions repartiront de ces montants.</p>
-    <label class="field amount"><span>Banque (DH)</span><input id="s-solde" name="solde" type="text" inputmode="decimal" value="${S.compte.solde}" required></label>
+    ${B().map(b => `<label class="field amount"><span>${esc(b.nom)} (DH)</span><input name="solde-${esc(b.id)}" type="text" inputmode="decimal" value="${b.solde}" required></label>`).join('')}
     <label class="field amount"><span>Espèces (DH)</span><input id="s-esp" name="especes" type="text" inputmode="decimal" value="${esp()}" required></label>
     <button class="btn primary" type="submit">Enregistrer</button>
   </form>`);
 }
 function sheetMouvement() {
-  openSheet('Dépôt / retrait', `<form data-form="mouvement">
-    <div class="seg">${radio('sens', 'depot', 'Déposer à la banque', true)}${radio('sens', 'retrait', 'Retirer au guichet', false)}</div>
+  const fb = filterBank() || B()[0];
+  openSheet(multi() ? 'Dépôt, retrait ou virement' : 'Dépôt / retrait', `<form data-form="mouvement">
+    <div class="seg">${radio('sens', 'depot', 'Déposer', true)}${radio('sens', 'retrait', 'Retirer', false)}${multi() ? radio('sens', 'virement', 'Virement', false) : ''}</div>
+    ${multi() ? `<div class="two">${bankSelect(fb.id, 'Banque')}<label class="field" id="mv-vers" hidden><span>Vers</span><select name="vers">${B().map(b => `<option value="${esc(b.id)}" ${b.id === (B().find(x => x.id !== fb.id) || {}).id ? 'selected' : ''}>${esc(b.nom)}</option>`).join('')}</select></label></div>` : ''}
     <label class="field amount"><span>Montant (DH)</span><input id="m-montant" name="montant" type="text" inputmode="decimal" placeholder="0" required></label>
-    <p class="note" style="margin:0">Banque : ${money(S.compte.solde)} · Espèces : ${money(esp())}. L’argent passe de l’un à l’autre : le total ne change pas.</p>
+    <p class="note" style="margin:0">${multi() ? B().map(b => esc(b.nom) + ' : ' + money(b.solde)).join(' · ') : 'Banque : ' + money(S.compte.solde)} · Espèces : ${money(esp())}. L’argent passe d’un endroit à l’autre : le total ne change pas.</p>
     <button class="btn primary" type="submit">Enregistrer</button>
+  </form>`);
+}
+function sheetBank(id) {
+  const b = id === 'new' ? null : bank(id);
+  openSheet(b ? b.nom : 'Nouvelle banque', `<form data-form="bank" data-id="${b ? esc(b.id) : ''}">
+    <label class="field"><span>Intitulé du compte</span><input id="b-nom" name="nom" placeholder="Ex. BMCE courant, CIH pro…" value="${b ? esc(b.nom) : ''}" required></label>
+    <label class="field"><span>RIB (facultatif)</span><input id="b-rib" name="rib" inputmode="numeric" autocomplete="off" placeholder="24 chiffres" value="${b ? esc(b.rib || '') : ''}"></label>
+    <label class="field amount"><span>Solde actuel (DH)</span><input id="b-solde" name="solde" type="text" inputmode="decimal" placeholder="0" value="${b ? b.solde : ''}" required></label>
+    <button class="btn primary" type="submit">Enregistrer</button>
+    ${b && b.rib ? `<button class="btn" type="button" data-act="copy-rib:${esc(b.id)}">Copier le RIB</button>` : ''}
+    ${b && multi() ? `<button class="btn danger" type="button" data-act="ask-del-bank:${esc(b.id)}">Supprimer ce compte</button>` : ''}
+    <div id="confirm"></div>
   </form>`);
 }
 function sheetCat(id) {
@@ -700,7 +770,7 @@ async function sheetRestore() {
     </div>`);
   } catch (e) { openSheet('Restaurer', `<div class="msg err">${esc(e.message)}</div>`); }
 }
-async function reloadData() { Object.assign(S, await store.loadAll()); BS = await backup.state(); render(); }
+async function reloadData() { Object.assign(S, await store.loadAll()); ensureBanques(); BS = await backup.state(); render(); }
 
 
 /* ---------- Prélèvements automatiques ---------- */
@@ -710,7 +780,7 @@ async function applyAuto() {
   const due = dueAuto(S, S.compte.autoDepuis);
   for (const x of due) {
     S.occ[x.k] = { ...(S.occ[x.k] || {}), id: x.k, statut: 'debite', montant: x.montant, auto: true };
-    S.compte.solde += sensAmt(x.r.sens, x.montant);
+    addBank(bankId(S, x.r), sensAmt(x.r.sens, x.montant));
     await store.save('occurrences', S.occ[x.k]);
   }
   S.compte.autoDepuis = TODAY;
@@ -726,11 +796,12 @@ async function applyAuto() {
 function simulValues() {
   const f = $('form[data-form=simul]'); const fd = new FormData(f);
   let date = fd.get('date') ? parseKey(fd.get('date')) : D(7); if (date < TODAY) date = TODAY;
-  return { montant: Math.abs(toNumber(fd.get('montant'))), date, type: fd.get('type') || 'cheque' };
+  return { montant: Math.abs(toNumber(fd.get('montant'))), date, type: fd.get('type') || 'cheque', banque: formBank(fd) };
 }
 function sheetSimul() {
   openSheet('Puis-je signer ?', `<form data-form="simul">
     <div class="seg">${radio('type', 'cheque', 'Chèque', true)}${radio('type', 'lcn', 'LCN', false)}</div>
+    ${bankSelect((filterBank() || {}).id || lastBank(S.effets), 'Sur quelle banque ?')}
     <label class="field amount"><span>Montant (DH)</span><input id="sim-montant" name="montant" type="text" inputmode="decimal" placeholder="0"></label>
     <label class="field"><span>Échéance envisagée</span><input id="sim-date" name="date" type="date" value="${key(D(30))}"></label>
     <div id="simul-res"></div>
@@ -741,7 +812,7 @@ function renderSimul() {
   const box = $('#simul-res'); if (!box) return;
   const v = simulValues();
   const n = Math.min(400, Math.max(diff(v.date, TODAY) + 60, 120));
-  const base = series(S, n);
+  const base = series(multi() ? scoped(S, v.banque) : S, n);
   const iDate = diff(v.date, TODAY);
   const after = base.slice(iDate);
   const minBase = after.reduce((a, p) => p.bal < a.bal ? p : a, after[0]);
@@ -772,12 +843,13 @@ function formEcheancier(pre) {
   openSheet('Plusieurs chèques ou LCN', `<form data-form="echeancier" ${pd ? `data-back="${esc(pd.id)}"` : ''}>
     <div class="seg">${radio('type', 'lcn', 'LCN', true)}${radio('type', 'cheque', 'Chèques', false)}</div>
     <div class="seg">${radio('sens', 'emis', 'Je paie (émis)', true)}${radio('sens', 'recu', 'Je reçois', false)}</div>
+    ${bankSelect((filterBank() || {}).id || lastBank(S.effets), 'Banque concernée')}
     <label class="field"><span>Bénéficiaire ou tireur</span><input id="e-tiers" name="tiers" placeholder="Ex. fournisseur" value="${pd ? esc(pd.creancier) : ''}" required></label>
     <div class="two"><label class="field amount"><span>Montant de chaque échéance</span><input id="e-montant" name="montant" type="text" inputmode="decimal" placeholder="0" required></label>
     <label class="field"><span>Nombre</span><input id="e-n" name="n" type="number" inputmode="numeric" min="2" max="60" value="3" required></label></div>
     <div class="two"><label class="field"><span>Première échéance</span><input id="e-date" name="date" type="date" value="${key(D(30))}" required></label>
     <label class="field"><span>Puis</span><select id="e-freq" name="freq"><option value="mensuel">Chaque mois</option><option value="15j">Tous les 15 jours</option><option value="hebdo">Chaque semaine</option><option value="trimestriel">Tous les 3 mois</option></select></label></div>
-    <label class="field"><span>Premier numéro</span><input id="e-num" name="numero" inputmode="numeric" placeholder="Facultatif" value="${esc(nextNumero('lcn'))}"></label>
+    <label class="field"><span>Premier numéro</span><input id="e-num" name="numero" inputmode="numeric" placeholder="Facultatif" value="${esc(nextNumero('lcn', (filterBank() || {}).id || lastBank(S.effets)))}"></label>
     <label class="field"><span>Note</span><input id="e-note" name="note" placeholder="Facultatif"></label>
     ${detteField(pd ? pd.id : '', null)}
     <div id="ech-res"></div>
@@ -804,7 +876,7 @@ function echeancierItems(fd) {
 function renderEcheancier() {
   const box = $('#ech-res'); if (!box) return;
   const f = $('form[data-form=echeancier]');
-  const n = $('#e-num'); if (n && n.dataset.touched !== '1') n.value = nextNumero(new FormData(f).get('type'));
+  const n = $('#e-num'); if (n && n.dataset.touched !== '1') n.value = nextNumero(new FormData(f).get('type'), curBank(f));
   const L = echeancierItems(new FormData(f));
   if (!L.length) { box.innerHTML = ''; return; }
   box.innerHTML = `<div class="label">Aperçu · ${L.length} × ${money(L[0].montant)} = <span class="num">${money(L.length * L[0].montant)}</span></div>
@@ -829,8 +901,8 @@ function renderSearch() {
 }
 
 /* ---------- Budgets ---------- */
-function budgetAlerts() {
-  const M = monthStats(S, 0), A = [];
+function budgetAlerts(X = S) {
+  const M = monthStats(X, 0), A = [];
   S.cats.filter(c => c.budget).forEach(c => {
     const v = M.byCat[c.id] || 0, pc = v / c.budget;
     if (pc > 1) A.push({ lvl: 'warn', ic: '%', t: `Budget ${c.nom} dépassé`, s: `${money(v)} dépensés ce mois-ci pour un budget de ${money(c.budget)}.`, act: 'tab:depenses' });
@@ -876,7 +948,8 @@ function render() {
   const t = S.ui.tab;
   const welcome = !S.compte;
   $('#ttl').innerHTML = (welcome ? 'Trésorerie' : { accueil: 'Trésorerie', echeances: 'Échéances', depenses: 'Dépenses', dettes: 'Dettes', reglages: 'Réglages' }[t]) + `<span class="date">${TODAY.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}</span>`;
-  $('#view').innerHTML = welcome ? vBienvenue() : t === 'accueil' ? vAccueil() : t === 'echeances' ? vEcheances() : t === 'depenses' ? vDepenses() : t === 'dettes' ? vDettes() : vReglages();
+  if (!welcome) ensureBanques();
+  $('#view').innerHTML = welcome ? vBienvenue() : t === 'reglages' ? vReglages() : t === 'dettes' ? vDettes() : withBank(() => bankChips() + (t === 'accueil' ? vAccueil() : t === 'echeances' ? vEcheances() : vDepenses()));
   if (t === 'echeances' && S.ui.echView === 'liste') renderSearch();
   $('.tabs').hidden = welcome; $('#gear').hidden = welcome;
   document.querySelectorAll('.tab, #gear').forEach(b => { if (b.dataset.act === 'tab:' + t) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
@@ -924,16 +997,27 @@ async function onClick(ev) {
     case 'ajouter': sheetAjouter(); break;
     case 'form': { const j = arg.indexOf(':'); const f = j < 0 ? arg : arg.slice(0, j), id = j < 0 ? null : arg.slice(j + 1); ({ effet: formEffet, recurrent: formRecurrent, depense: formDepense, echeancier: formEcheancier, dette: formDette })[f](id); break; }
     case 'qdep': {
-      const [c, m, e, dt, ...n] = arg.split('|'); const montant = Number(m), espece = e === '1', note = decodeURIComponent(n.join('|'));
-      const x = { id: uid(), date: TODAY, cat: S.cats.some(k => k.id === c) ? c : 'div', montant, note, espece, detteId: getDette(dt) ? dt : null, creeLe: Date.now() };
-      S.deps.push(x); if (espece) S.compte.especes = esp() - montant; else S.compte.solde -= montant; saveCompte();
+      const [c, m, e, dt, bq, ...n] = arg.split('|'); const montant = Number(m), espece = e === '1', note = decodeURIComponent(n.join('|'));
+      const x = { id: uid(), date: TODAY, cat: S.cats.some(k => k.id === c) ? c : 'div', montant, note, espece, detteId: getDette(dt) ? dt : null, banque: espece ? null : bankId(S, { banque: bq }), creeLe: Date.now() };
+      S.deps.push(x); if (espece) S.compte.especes = esp() - montant; else addBank(x.banque, -montant); saveCompte();
       await store.save('depenses', x); closeSheet(); render(); toast(depLabel(x) + ' : ' + money(montant) + (espece ? ' (espèces)' : '') + ' ajouté.', 'del-dep:' + x.id); break;
+    }
+    case 'banque': S.ui.banque = arg === 'all' ? null : arg; if (S.ui.tab === 'reglages') S.ui.tab = 'accueil'; closeSheet(); render(); window.scrollTo(0, 0); break;
+    case 'bank': sheetBank(arg); break;
+    case 'copy-rib': { const b = bank(arg); try { await navigator.clipboard.writeText(b.rib); toast('RIB copié.'); } catch { toast('Copie impossible. RIB : ' + b.rib); } break; }
+    case 'ask-del-bank': { const b = bank(arg), to = B().find(x => x.id !== arg); const n = S.effets.filter(e => isOpen(e) && bankId(S, e) === arg).length + S.recs.filter(r => r.actif && bankId(S, r) === arg).length;
+      confirmBox(`Supprimer ${b.nom} ? Son solde (${money(b.solde)}) sera retiré du total.` + (n ? ` Ses ${n} échéance(s) et récurrent(s) passeront sur ${to.nom}.` : ''), 'del-bank:' + arg, 'Supprimer'); break; }
+    case 'del-bank': {
+      const to = B().find(x => x.id !== arg).id;
+      for (const L of [['effets', S.effets], ['recurrents', S.recs], ['depenses', S.deps]]) for (const x of L[1]) if (x.banque === arg) { x.banque = to; await store.save(L[0], x); }
+      S.compte.banques = B().filter(b => b.id !== arg); syncSolde(); if (S.ui.banque === arg) S.ui.banque = null;
+      saveCompte(); closeSheet(); render(); toast('Compte supprimé.'); break;
     }
     case 'simul': sheetSimul(); break;
     case 'lock': sheetLock(); break;
     case 'unlock-bio': lock.unlockBiometric().then(() => hideLock()).catch(e => showLock('Face ID n’a pas abouti. Réessayez ou utilisez le code. (' + (e && e.name || 'Erreur') + ')')); break;
     case 'lock-bio': { const p = lock.addBiometric(); t.disabled = true; t.textContent = 'Face ID…'; const r = await p; render(); sheetLock(r.biometric ? { text: 'Face ID activé.' } : { text: r.error, err: true }); break; }
-    case 'simul-create': { const v = simulValues(); formEffet(null, v.date, { montant: v.montant, type: v.type }); break; }
+    case 'simul-create': { const v = simulValues(); formEffet(null, v.date, { montant: v.montant, type: v.type, banque: v.banque }); break; }
     case 'dup-ok': { const f = t.closest('form'); f.dataset.dupok = '1'; f.requestSubmit(); break; }
     case 'search-clear': S.ui.q = ''; render(); break;
     case 'recaler': sheetRecaler(); break;
@@ -959,17 +1043,17 @@ async function onClick(ev) {
       sheetCal(buildIcs(L.map(effetEvent)), L.length + ' échéance' + (L.length > 1 ? 's' : ''), `${L.length} chèque(s) et LCN à venir, chacun avec un rappel la veille à 9 h. Les récurrents s’ajoutent un par un depuis leur fiche.`); break; }
     case 'cal-share': try { await shareFile(new File([pendingIcs], 'rappels-tresorerie.ics', { type: 'text/calendar' }), 'Choisissez Calendrier dans la liste.'); } catch (e) { toast(e.message); } break;
     case 'confirm-cancel': $('#confirm').innerHTML = ''; break;
-    case 'debite': { const e = S.effets.find(x => x.id === arg); e.statut = 'debite'; e.dateStatut = TODAY; S.compte.solde += sensAmt(e.sens, e.montant); persist(store.save('effets', e)); saveCompte(); closeSheet(); render(); toast((e.sens === 'recu' ? 'Encaissé' : 'Débité') + ' : ' + money(e.montant) + ' · ' + e.tiers + '.', 'rouvrir:' + e.id); break; }
+    case 'debite': { const e = S.effets.find(x => x.id === arg); e.statut = 'debite'; e.dateStatut = TODAY; addBank(bankId(S, e), sensAmt(e.sens, e.montant)); persist(store.save('effets', e)); saveCompte(); closeSheet(); render(); toast((e.sens === 'recu' ? 'Encaissé' : 'Débité') + ' : ' + money(e.montant) + ' · ' + e.tiers + '.', 'rouvrir:' + e.id); break; }
     case 'rejete': { const e = S.effets.find(x => x.id === arg); e.statut = 'rejete'; e.dateStatut = TODAY; persist(store.save('effets', e)); closeSheet(); render(); toast('Marqué rejeté. Il ne compte plus dans les prévisions.'); break; }
-    case 'rouvrir': { const e = S.effets.find(x => x.id === arg); if (e.statut === 'debite') { S.compte.solde -= sensAmt(e.sens, e.montant); saveCompte(); } e.statut = 'avenir'; e.dateStatut = null; persist(store.save('effets', e)); closeSheet(); $('#toast').hidden = true; render(); toast('Remis à venir.'); break; }
+    case 'rouvrir': { const e = S.effets.find(x => x.id === arg); if (e.statut === 'debite') { addBank(bankId(S, e), -sensAmt(e.sens, e.montant)); saveCompte(); } e.statut = 'avenir'; e.dateStatut = null; persist(store.save('effets', e)); closeSheet(); $('#toast').hidden = true; render(); toast('Remis à venir.'); break; }
     case 'reporter': $('#reportbox').innerHTML = `<form data-form="reporter" data-id="${esc(arg)}"><label class="field"><span>Nouvelle échéance</span><input id="rp-date" name="date" type="date" value="${key(D(15))}" required></label><button class="btn primary" type="submit">Reporter</button></form>`; break;
     case 'ask-del-effet': confirmBox('Supprimer définitivement cet effet ? Le solde ne change pas.', 'del-effet:' + arg, 'Supprimer'); break;
     case 'del-effet': { const e = S.effets.find(x => x.id === arg); S.effets = S.effets.filter(x => x.id !== arg); persist(store.remove('effets', arg)); if (e && e.photoId) persist(store.removePhoto(e.photoId)); closeSheet(); render(); toast('Effet supprimé.'); break; }
-    case 'recdebite': { const rid = arg.split('|')[0]; const r = S.recs.find(x => x.id === rid); S.occ[arg] = { id: arg, statut: 'debite', montant: r.montant }; S.compte.solde += sensAmt(r.sens, r.montant); persist(store.save('occurrences', S.occ[arg])); saveCompte(); closeSheet(); render(); toast(r.libelle + ' : ' + money(r.montant) + (r.sens === 'sortie' ? ' prélevé.' : ' reçu.') + ' Solde mis à jour.'); break; }
+    case 'recdebite': { const rid = arg.split('|')[0]; const r = S.recs.find(x => x.id === rid); S.occ[arg] = { id: arg, statut: 'debite', montant: r.montant }; addBank(bankId(S, r), sensAmt(r.sens, r.montant)); persist(store.save('occurrences', S.occ[arg])); saveCompte(); closeSheet(); render(); toast(r.libelle + ' : ' + money(r.montant) + (r.sens === 'sortie' ? ' prélevé.' : ' reçu.') + ' Solde mis à jour.'); break; }
     case 'ask-stop-rec': confirmBox('Arrêter ce récurrent ? Il disparaît des prévisions. Les statistiques des mois passés le gardent.', 'stop-rec:' + arg, 'Arrêter'); break;
     case 'stop-rec': { const r = S.recs.find(x => x.id === arg); r.fin = addDaysSafe(TODAY, -1); r.actif = false; persist(store.save('recurrents', r)); closeSheet(); render(); toast(r.libelle + ' arrêté.'); break; }
     case 'ask-del-dep': confirmBox('Supprimer cette dépense ? Le montant sera rajouté ' + (S.deps.find(d => d.id === arg)?.espece ? 'à vos espèces.' : 'à la banque.'), 'del-dep:' + arg, 'Supprimer'); break;
-    case 'del-dep': { const x = S.deps.find(d => d.id === arg); S.deps = S.deps.filter(d => d.id !== arg); if (x.espece) S.compte.especes = esp() + x.montant; else S.compte.solde += x.montant; saveCompte(); persist(store.remove('depenses', arg)); closeSheet(); render(); toast('Dépense supprimée.'); break; }
+    case 'del-dep': { const x = S.deps.find(d => d.id === arg); S.deps = S.deps.filter(d => d.id !== arg); if (x.espece) S.compte.especes = esp() + x.montant; else addBank(bankId(S, x), x.montant); saveCompte(); persist(store.remove('depenses', arg)); closeSheet(); render(); toast('Dépense supprimée.'); break; }
     case 'mouvement': sheetMouvement(); break;
     case 'ask-del-cat': confirmBox('Supprimer cette catégorie ?', 'del-cat:' + arg, 'Supprimer'); break;
     case 'del-cat': S.cats = S.cats.filter(c => c.id !== arg); persist(store.remove('categories', arg)); closeSheet(); render(); toast('Catégorie supprimée.'); break;
@@ -999,12 +1083,15 @@ async function onSubmit(ev) {
     if (k === 'effet') {
       const m = num('montant'); if (!m) throw new Error('Indiquez un montant.');
       const id = f.dataset.id; const prev = id ? S.effets.find(x => x.id === id) : null;
-      const numero = String(fd.get('numero') || '').trim(), dup = dupOf(numero, fd.get('type'), id);
+      const numero = String(fd.get('numero') || '').trim(), dup = dupOf(numero, fd.get('type'), id, formBank(fd));
       if (dup && f.dataset.dupok !== '1') {
         $('#dup-warn').innerHTML = `<div class="confirmbox" style="background:var(--warn-soft)"><span>${dup.type === 'lcn' ? 'La LCN' : 'Le chèque'} n° ${esc(numero)} existe déjà : ${esc(dup.tiers)}, ${money(dup.montant)}, échéance ${fD(dup.date)}. Enregistrer quand même ?</span><button class="btn" type="button" data-act="dup-ok">Oui, enregistrer</button></div>`;
         $('#dup-warn').scrollIntoView({ block: 'center' }); if (btn) btn.disabled = false; return;
       }
       const e = prev || { id: uid(), statut: 'avenir', creeLe: Date.now() };
+      const oldBank = prev ? bankId(S, prev) : null, newBank = formBank(fd);
+      if (prev && prev.statut === 'debite' && oldBank !== newBank) { addBank(oldBank, -sensAmt(prev.sens, prev.montant)); addBank(newBank, sensAmt(prev.sens, prev.montant)); saveCompte(); }
+      e.banque = newBank;
       Object.assign(e, { type: fd.get('type'), sens: fd.get('sens'), montant: m, date: parseKey(fd.get('date')), tiers: String(fd.get('tiers')).trim(), numero: String(fd.get('numero') || '').trim(), note: String(fd.get('note') || '').trim(), detteId: fd.get('sens') === 'emis' ? detteChoisie(fd) : null });
       const file = $('#f-photo').files[0];
       if (file) { const blob = pendingPhoto || await compress(file); pendingPhoto = null; ocrRun++; const pid = e.photoId || uid(); await store.savePhoto(pid, blob); if (photoUrls[pid]) { URL.revokeObjectURL(photoUrls[pid]); delete photoUrls[pid]; } e.photoId = pid; }
@@ -1019,7 +1106,7 @@ async function onSubmit(ev) {
       const r = prev || { id: uid(), actif: true, creeLe: Date.now() };
       const fin = fd.get('fin') ? parseKey(fd.get('fin')) : null;
       if (fin && fin < d) throw new Error('La dernière échéance doit être après la prochaine date.');
-      Object.assign(r, { libelle: String(fd.get('libelle')).trim(), cat: fd.get('cat') || 'div', montant: m, sens: fd.get('sens'), freq: fd.get('freq'), jour: d.getDate(), start: d, fin, estime: fd.get('estime') === '1', auto: !!fd.get('auto') });
+      Object.assign(r, { libelle: String(fd.get('libelle')).trim(), cat: fd.get('cat') || 'div', montant: m, sens: fd.get('sens'), freq: fd.get('freq'), jour: d.getDate(), start: d, fin, estime: fd.get('estime') === '1', auto: !!fd.get('auto'), banque: formBank(fd) });
       r.actif = !fin || fin >= TODAY;
       if (!prev) S.recs.push(r);
       await store.save('recurrents', r); closeSheet(); render(); toast(prev ? 'Récurrent modifié.' : 'Récurrent ajouté. Il apparaît dans vos échéances.');
@@ -1027,24 +1114,48 @@ async function onSubmit(ev) {
     if (k === 'depense') {
       const m = num('montant'); if (!m) throw new Error('Indiquez un montant.');
       const esp = !!fd.get('espece');
-      const x = { id: uid(), date: parseKey(fd.get('date')), cat: fd.get('cat') || 'div', montant: m, note: String(fd.get('note') || '').trim(), espece: esp, detteId: detteChoisie(fd), creeLe: Date.now() };
-      S.deps.push(x); if (esp) S.compte.especes = (S.compte.especes || 0) - m; else S.compte.solde -= m; saveCompte();
+      const x = { id: uid(), date: parseKey(fd.get('date')), cat: fd.get('cat') || 'div', montant: m, note: String(fd.get('note') || '').trim(), espece: esp, detteId: detteChoisie(fd), banque: esp ? null : formBank(fd), creeLe: Date.now() };
+      S.deps.push(x); if (esp) S.compte.especes = (S.compte.especes || 0) - m; else addBank(x.banque, -m); saveCompte();
       await store.save('depenses', x); closeSheet(); render(); toast('Dépense ajoutée : ' + money(m) + (esp ? '. Déduite des espèces.' : '. Déduite de la banque.'));
       if (f.dataset.back) sheetDette(x.detteId || f.dataset.back);
     }
     if (k === 'recaler') {
       const first = !S.compte;
       const prevEsp = first ? null : esp(), newEsp = toNumber(fd.get('especes'));
-      S.compte = { ...(S.compte || { creeLe: Date.now(), autoDepuis: TODAY }), solde: toNumber(fd.get('solde')), especes: newEsp, recalage: TODAY };
+      S.compte = { ...(S.compte || { creeLe: Date.now(), autoDepuis: TODAY }), especes: newEsp, recalage: TODAY };
+      if (first) S.compte.banques = [{ id: uid(), nom: String(fd.get('nom') || '').trim() || 'Banque principale', rib: '', solde: toNumber(fd.get('solde')), recalage: key(TODAY) }];
+      else { ensureBanques(); B().forEach(b => { const v = fd.get('solde-' + b.id); if (v != null) { b.solde = toNumber(v); b.recalage = key(TODAY); } }); }
+      syncSolde();
       if (first || newEsp !== prevEsp) S.compte.recalageEsp = TODAY;
       await store.save('meta', { id: 'compte', ...S.compte }); closeSheet(); render(); toast(first ? 'C’est parti. Ajoutez vos échéances avec +.' : 'Soldes recalés. Les prévisions sont à jour.');
     }
+    if (k === 'bank') {
+      ensureBanques();
+      const id = f.dataset.id, prev = id ? bank(id) : null, nom = String(fd.get('nom') || '').trim();
+      if (!nom) throw new Error('Indiquez l’intitulé du compte.');
+      const solde = toNumber(fd.get('solde')), rib = String(fd.get('rib') || '').trim();
+      const ribN = rib.replace(/\s/g, '');
+      if (ribN && !/^\d{24}$/.test(ribN) && f.dataset.ribok !== '1') { f.dataset.ribok = '1'; throw new Error('Un RIB marocain compte 24 chiffres. Vérifiez-le, ou touchez Enregistrer à nouveau pour le garder tel quel.'); }
+      if (prev) { if (prev.solde !== solde) prev.recalage = key(TODAY); Object.assign(prev, { nom, rib, solde }); }
+      else S.compte.banques.push({ id: uid(), nom, rib, solde, recalage: key(TODAY) });
+      syncSolde(); await store.save('meta', { id: 'compte', ...S.compte }); closeSheet(); render();
+      toast(prev ? 'Compte modifié.' : nom + ' ajouté. Choisissez la banque sur vos chèques et LCN.');
+    }
     if (k === 'mouvement') {
       const m = num('montant'); if (!m) throw new Error('Indiquez un montant.');
-      const depot = fd.get('sens') === 'depot';
-      S.compte.solde += depot ? m : -m; S.compte.especes = esp() + (depot ? -m : m);
-      await store.save('meta', { id: 'compte', ...S.compte }); closeSheet(); render();
-      toast((depot ? 'Dépôt de ' : 'Retrait de ') + money(m) + '. Banque : ' + money(S.compte.solde) + ' · Espèces : ' + money(esp()) + '.');
+      const sens = fd.get('sens'), bid = formBank(fd);
+      if (sens === 'virement') {
+        const to = bankId(S, { banque: fd.get('vers') }); if (to === bid) throw new Error('Choisissez deux banques différentes.');
+        addBank(bid, -m); addBank(to, m);
+        await store.save('meta', { id: 'compte', ...S.compte }); closeSheet(); render();
+        toast('Virement de ' + money(m) + ' : ' + bank(bid).nom + ' → ' + bank(to).nom + '.');
+      } else {
+        const depot = sens === 'depot';
+        addBank(bid, depot ? m : -m); S.compte.especes = esp() + (depot ? -m : m);
+        await store.save('meta', { id: 'compte', ...S.compte }); closeSheet(); render();
+        const b = bank(bid);
+        toast((depot ? 'Dépôt de ' : 'Retrait de ') + money(m) + '. ' + (b ? b.nom : 'Banque') + ' : ' + money(b ? b.solde : S.compte.solde) + ' · Espèces : ' + money(esp()) + '.');
+      }
     }
     if (k === 'reporter') { const e = S.effets.find(x => x.id === f.dataset.id); e.date = parseKey(fd.get('date')); e.statut = 'reporte'; await store.save('effets', e); closeSheet(); render(); toast('Reporté au ' + fD(e.date) + '.'); }
     if (k === 'unlock') { if (await lock.checkPin(String(fd.get('pin')))) hideLock(); else showLock('Code incorrect.'); return; }
@@ -1063,7 +1174,7 @@ async function onSubmit(ev) {
     }
     if (k === 'echeancier') {
       const L = echeancierItems(new FormData(f)); if (!L.length) throw new Error('Indiquez un montant et un nombre d’échéances.');
-      const dups = L.filter(x => dupOf(x.numero, x.type, null));
+      const dups = L.filter(x => dupOf(x.numero, x.type, null, x.banque));
       if (dups.length && f.dataset.dupok !== '1') {
         $('#dup-warn').innerHTML = `<div class="confirmbox" style="background:var(--warn-soft)"><span>${dups.length} numéro(s) existent déjà (${esc(dups.map(x => x.numero).join(', '))}). Enregistrer quand même ?</span><button class="btn" type="button" data-act="dup-ok">Oui, enregistrer</button></div>`;
         if (btn) btn.disabled = false; return;
@@ -1079,7 +1190,7 @@ async function onSubmit(ev) {
     }
     if (k === 'confirm') {
       const k2 = f.dataset.k, rid = k2.split('|')[0]; const r = S.recs.find(x => x.id === rid); const v = num('reel'); const o = S.occ[k2];
-      if (o && o.statut === 'debite') { const old = o.montant != null ? o.montant : r.montant; S.compte.solde += sensAmt(r.sens, v) - sensAmt(r.sens, old); saveCompte(); }
+      if (o && o.statut === 'debite') { const old = o.montant != null ? o.montant : r.montant; addBank(bankId(S, r), sensAmt(r.sens, v) - sensAmt(r.sens, old)); saveCompte(); }
       S.occ[k2] = { ...(o || {}), id: k2, statut: o && o.statut === 'debite' ? 'debite' : 'confirme', montant: v, confirme: true }; r.montant = v;
       await Promise.all([store.save('occurrences', S.occ[k2]), store.save('recurrents', r)]);
       closeSheet(); render(); toast('Montant confirmé : ' + money(v) + '. Les prochaines estimations sont ajustées.');
@@ -1174,7 +1285,12 @@ function fillEffet(r) {
   set('#f-tiers', recu ? (r.tireur || r.beneficiaire) : (r.beneficiaire || r.tireur), 'bénéficiaire');
   if (r.banque && !$('#f-note').value) set('#f-note', r.banque, 'banque');
   const conf = { haute: 'Lecture sûre', moyenne: 'Lecture à vérifier', basse: 'Lecture incertaine' }[r.confiance] || 'Lecture à vérifier';
-  const dn = $('#f-num').value, dt = (document.querySelector('input[name=type]:checked') || {}).value, du = dupOf(dn, dt, null);
+  if (multi() && r.banque) {
+    const nb = norm(r.banque), m = B().find(b => { const nn = norm(b.nom); return nb.includes(nn) || nn.includes(nb) || nn.split(/\s+/).some(w => w.length >= 3 && nb.includes(w)); });
+    const sel = document.querySelector('form[data-form=effet] [name=banque]');
+    if (m && sel) { sel.value = m.id; filled.push('banque (' + m.nom + ')'); }
+  }
+  const dn = $('#f-num').value, dt = (document.querySelector('input[name=type]:checked') || {}).value, du = dupOf(dn, dt, null, curBank($('form[data-form=effet]')));
   delete $('#f-num').dataset.auto; const nh = $('#num-hint'); if (nh) nh.remove();
   if (du) r.remarque = (r.remarque ? r.remarque + ' ' : '') + `Attention : le n° ${dn} est déjà enregistré (${du.tiers}, ${money(du.montant)}).`;
   setStatus(`<div class="msg ${r.confiance === 'basse' || du ? 'err' : ''}"><b>${conf}.</b> ${filled.length ? 'Rempli : ' + esc(filled.join(', ')) + '.' : 'Aucun champ lisible.'} Vérifiez avant d’enregistrer.${r.remarque ? '<br>' + esc(r.remarque) : ''}</div>`);
@@ -1182,7 +1298,8 @@ function fillEffet(r) {
 function onChange(ev) {
   if (ev.target.id === 'f-photo' && ev.target.files && ev.target.files[0]) onPhoto(ev.target.files[0]);
   if (ev.target.id === 'd-photo' && ev.target.files && ev.target.files[0]) onTicket(ev.target.files[0]);
-  if (ev.target.name === 'type' && ev.target.closest('form[data-form=effet]')) { const n = $('#f-num'); if (n && (n.dataset.auto === '1' || !n.value)) { n.value = nextNumero(ev.target.value); n.dataset.auto = '1'; } }
+  if ((ev.target.name === 'type' || ev.target.name === 'banque') && ev.target.closest('form[data-form=effet]')) { const f = ev.target.closest('form'), n = $('#f-num'); if (n && (n.dataset.auto === '1' || !n.value)) { n.value = nextNumero(f.querySelector('[name=type]:checked').value, curBank(f)); n.dataset.auto = '1'; } }
+  if (ev.target.name === 'sens' && ev.target.closest('form[data-form=mouvement]')) { const v = $('#mv-vers'); if (v) v.hidden = ev.target.value !== 'virement'; }
   if (ev.target.closest && ev.target.closest('form[data-form=simul]')) renderSimul();
   if (ev.target.closest && ev.target.closest('form[data-form=echeancier]')) renderEcheancier();
   detteSync(ev);
@@ -1225,16 +1342,18 @@ function excelFile() {
   const prev = upcoming(S, D(90)); let bal = S.compte.solde;
   const months = []; for (let i = 11; i >= 0; i--) { const M = monthStats(S, -i); if (M.variable || M.fixe || M.effets) months.push(M); }
   const sheets = [
-    { name: 'Échéances', columns: [{ title: 'Type', width: 9 }, { title: 'Sens', width: 9 }, { title: 'Bénéficiaire / tireur', width: 30 }, { title: 'Numéro', width: 12 }, { title: 'Montant (DH)', type: 'number', width: 14 }, { title: 'Échéance', type: 'date', width: 12 }, { title: 'Statut', width: 16 }, { title: 'Date du statut', type: 'date', width: 14 }, { title: 'Note', width: 30 }, { title: 'Dette', width: 24 }],
-      rows: effets.map(e => [typeL(e), e.sens === 'emis' ? 'Émis' : 'Reçu', e.tiers, e.numero || '', e.montant, e.date, st[e.statut], e.dateStatut || '', e.note || '', detteNom(e.detteId)]) },
+    { name: 'Échéances', columns: [{ title: 'Type', width: 9 }, { title: 'Sens', width: 9 }, { title: 'Bénéficiaire / tireur', width: 30 }, { title: 'Numéro', width: 12 }, { title: 'Montant (DH)', type: 'number', width: 14 }, { title: 'Échéance', type: 'date', width: 12 }, { title: 'Statut', width: 16 }, { title: 'Date du statut', type: 'date', width: 14 }, { title: 'Note', width: 30 }, { title: 'Dette', width: 24 }, { title: 'Banque', width: 20 }],
+      rows: effets.map(e => [typeL(e), e.sens === 'emis' ? 'Émis' : 'Reçu', e.tiers, e.numero || '', e.montant, e.date, st[e.statut], e.dateStatut || '', e.note || '', detteNom(e.detteId), bankName(e)]) },
     { name: 'Prévisions 90 jours', columns: [{ title: 'Date', type: 'date', width: 12 }, { title: 'Libellé', width: 30 }, { title: 'Type', width: 12 }, { title: 'Montant (DH)', type: 'number', width: 14 }, { title: 'Solde bancaire prévu (DH)', type: 'number', width: 22 }],
       rows: [[TODAY, 'Solde bancaire actuel (espèces : ' + nf.format(esp()) + ' DH)', '', '', S.compte.solde], ...prev.map(x => { bal += x.amt; return [x.date, x.label + (x.late ? ' (en retard)' : ''), x.kind === 'rec' ? 'Récurrent' : typeL(x.e), x.amt, bal]; })] },
-    { name: 'Récurrents', columns: [{ title: 'Libellé', width: 26 }, { title: 'Catégorie', width: 20 }, { title: 'Sens', width: 9 }, { title: 'Montant (DH)', type: 'number', width: 14 }, { title: 'Montant estimé', width: 14 }, { title: 'Fréquence', width: 16 }, { title: 'Jour', width: 6 }, { title: 'Première date', type: 'date', width: 14 }, { title: 'Fin', type: 'date', width: 12 }, { title: 'Actif', width: 7 }, { title: 'Automatique', width: 12 }],
-      rows: S.recs.map(r => [r.libelle, cat(r.cat).nom, r.sens === 'sortie' ? 'Sortie' : 'Entrée', r.montant, r.estime ? 'Oui' : 'Non', { hebdo: 'Chaque semaine', mensuel: 'Chaque mois', trimestriel: 'Tous les 3 mois', annuel: 'Chaque année' }[r.freq], r.jour, r.start, r.fin || '', r.actif ? 'Oui' : 'Non', r.auto === false ? 'Non' : 'Oui']) },
-    { name: 'Dépenses', columns: [{ title: 'Date', type: 'date', width: 12 }, { title: 'Catégorie', width: 22 }, { title: 'Note', width: 30 }, { title: 'Montant (DH)', type: 'number', width: 14 }, { title: 'Espèces', width: 9 }, { title: 'Dette', width: 24 }],
-      rows: S.deps.slice().sort((a, b) => a.date - b.date).map(d => [d.date, cat(d.cat).nom, d.note || '', d.montant, d.espece ? 'Oui' : 'Non', detteNom(d.detteId)]) },
+    { name: 'Récurrents', columns: [{ title: 'Libellé', width: 26 }, { title: 'Catégorie', width: 20 }, { title: 'Sens', width: 9 }, { title: 'Montant (DH)', type: 'number', width: 14 }, { title: 'Montant estimé', width: 14 }, { title: 'Fréquence', width: 16 }, { title: 'Jour', width: 6 }, { title: 'Première date', type: 'date', width: 14 }, { title: 'Fin', type: 'date', width: 12 }, { title: 'Actif', width: 7 }, { title: 'Automatique', width: 12 }, { title: 'Banque', width: 20 }],
+      rows: S.recs.map(r => [r.libelle, cat(r.cat).nom, r.sens === 'sortie' ? 'Sortie' : 'Entrée', r.montant, r.estime ? 'Oui' : 'Non', { hebdo: 'Chaque semaine', mensuel: 'Chaque mois', trimestriel: 'Tous les 3 mois', annuel: 'Chaque année' }[r.freq], r.jour, r.start, r.fin || '', r.actif ? 'Oui' : 'Non', r.auto === false ? 'Non' : 'Oui', bankName(r)]) },
+    { name: 'Dépenses', columns: [{ title: 'Date', type: 'date', width: 12 }, { title: 'Catégorie', width: 22 }, { title: 'Note', width: 30 }, { title: 'Montant (DH)', type: 'number', width: 14 }, { title: 'Espèces', width: 9 }, { title: 'Banque', width: 20 }, { title: 'Dette', width: 24 }],
+      rows: S.deps.slice().sort((a, b) => a.date - b.date).map(d => [d.date, cat(d.cat).nom, d.note || '', d.montant, d.espece ? 'Oui' : 'Non', d.espece ? '' : bankName(d), detteNom(d.detteId)]) },
     { name: 'Dettes', columns: [{ title: 'Envers qui', width: 26 }, { title: 'Date', type: 'date', width: 12 }, { title: 'Montant initial (DH)', type: 'number', width: 18 }, { title: 'Déjà payé (DH)', type: 'number', width: 15 }, { title: 'Chèques et LCN à venir (DH)', type: 'number', width: 24 }, { title: 'Reste à payer (DH)', type: 'number', width: 17 }, { title: 'Statut', width: 12 }, { title: 'Paiements', width: 10 }, { title: 'Commentaire', width: 36 }],
       rows: S.dettes.slice().sort((a, b) => a.date - b.date).map(d => { const I = detteInfo(S, d); return [d.creancier, d.date, d.montant, I.paye, I.avenir, I.reste, I.solde ? 'Soldée' : I.couverte ? 'Couverte' : 'En cours', String(I.n), d.note || '']; }) },
+    { name: 'Comptes', columns: [{ title: 'Intitulé', width: 26 }, { title: 'RIB', width: 30 }, { title: 'Solde (DH)', type: 'number', width: 14 }, { title: 'Recalé le', type: 'date', width: 12 }],
+      rows: B().map(b => [b.nom, b.rib || '', b.solde, bankRec(b)]).concat([['Espèces', '', esp(), S.compte.recalageEsp || S.compte.recalage]]) },
     { name: 'Synthèse mensuelle', columns: [{ title: 'Mois', width: 16 }, { title: 'Charges fixes (DH)', type: 'number', width: 18 }, { title: 'Chèques et LCN (DH)', type: 'number', width: 19 }, { title: 'Quotidien (DH)', type: 'number', width: 15 }, { title: 'Total (DH)', type: 'number', width: 14 }],
       rows: months.map(M => [fMonth(M.s), M.fixe, M.effets, M.variable, M.fixe + M.effets + M.variable]) }
   ];
@@ -1321,7 +1440,7 @@ async function start() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => { /* hors connexion indisponible */ });
   try { if (navigator.storage && navigator.storage.persist && !(await navigator.storage.persisted())) await navigator.storage.persist(); } catch { /* */ }
 
-  try { Object.assign(S, await store.loadAll()); BS = await backup.state(); await applyAuto(); }
+  try { Object.assign(S, await store.loadAll()); ensureBanques(); BS = await backup.state(); await applyAuto(); }
   catch (e) { $('#view').innerHTML = `<section class="card"><b>Impossible d’ouvrir les données.</b><p class="note">${esc(e.message)}</p></section>`; return; }
   render();
   if (odMsg) {

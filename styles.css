@@ -335,3 +335,6 @@ form[data-form=depense]{margin-top:4px}
 .paybtns .btn{padding:10px 6px;font-size:13.5px;line-height:1.25;min-height:50px}
 .lnk{color:var(--accent);font-weight:600;text-decoration:underline;text-underline-offset:3px;text-align:right}
 #dette-hint:empty{display:none}
+
+/* Multi-banque */
+.bankchips{margin-bottom:12px}

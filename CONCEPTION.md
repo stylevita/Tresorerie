@@ -186,3 +186,4 @@ Choix : **aucune étape de compilation**. Le code est du JavaScript moderne serv
 | Dernière échéance des récurrents (crédits, abonnements) : reste à payer, alerte de fin, fin automatique, Calendrier jusqu’à la fin | ✅ v0.9.0 |
 | Coût annuel des charges récurrentes, dépenses rapides (un tap, refaire), lecture des tickets de caisse, lecture des photos au choix | ✅ v0.10.0 |
 | Dettes : liste par personne ou organisme, paiements liés (chèques, LCN, dépenses), reste à payer, export Excel ; Réglages en haut à droite | ✅ v0.11.0 |
+| Multi-banque : comptes (intitulé, RIB, solde), banque sur chèques/LCN/récurrents/dépenses, filtre par banque, provision vérifiée banque par banque, virement entre comptes | ✅ v0.12.0 |
