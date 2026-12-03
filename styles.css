@@ -227,7 +227,9 @@ form{display:flex;flex-direction:column;gap:14px}
 .catpick span{display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 4px;border-radius:11px;border:1px solid var(--line);background:var(--surface-2);font-size:11.5px;font-weight:600;text-align:center;line-height:1.2;height:100%}
 .catpick span i{width:26px;height:26px;border-radius:8px;display:grid;place-items:center;color:#fff;font-style:normal;font-size:12px;font-weight:700}
 .catpick input:checked + span{border-color:var(--accent);background:var(--accent-soft);box-shadow:inset 0 0 0 1px var(--accent)}
-.choice{display:flex;align-items:center;gap:14px;padding:14px;border-radius:14px;border:1px solid var(--line);background:var(--surface-2);width:100%}
+.choice{display:flex;align-items:center;gap:14px;padding:14px;border-radius:14px;border:1px solid var(--line);background:var(--surface-2);width:100%;text-align:left}
+.choice:disabled{opacity:.5;cursor:default}
+a.item{color:inherit;text-decoration:none}
 .choice .ci{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;flex:none}
 .choice .ci svg{width:22px;height:22px}
 .choice b{display:block;font-size:15px;font-weight:600}

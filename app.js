@@ -1,6 +1,7 @@
 // Trésorerie Perso — interface (étape 1 : chèques, LCN, récurrents, solde, dépenses).
 import { VERSION } from './config.js';
-import * as od from './lib/onedrive.js';
+import * as cloud from './lib/cloud.js';
+import { BIO, RANGER, ANDROID } from './lib/platform.js';
 import * as store from './lib/store.js';
 import { compress } from './lib/photo.js';
 import * as ocr from './lib/ocr.js';
@@ -16,7 +17,7 @@ import {
 
 /* ---------- État ---------- */
 const S = { compte: null, effets: [], recs: [], occ: {}, deps: [], dettes: [], cats: [], ui: { tab: 'accueil', period: 'semaine', filtre: 'tous', mois: 0, echView: 'mois' } };
-let BS = { lastOk: 0, lastError: '', conflict: null }; // état de la sauvegarde OneDrive
+let BS = { lastOk: 0, lastError: '', conflict: null }; // état de la sauvegarde en ligne (Google Drive ou OneDrive)
 let pendingImport = null;
 let AV = null; // données d'avant la dernière restauration ou importation (pour revenir en arrière)
 // Alertes de trésorerie + alertes de sauvegarde
@@ -28,8 +29,8 @@ function allAlerts() {
   const sansCompte = multi() ? X.recs.filter(r => r.actif && !r.espece && !r.banque) : [];
   if (sansCompte.length) A.push({ lvl: 'info', ic: '?', t: 'Sur quel compte sont vos prélèvements ?', s: `${sansCompte.length} récurrent(s) sans compte choisi, comptés pour l’instant sur ${B()[0].nom}. Touchez pour les répartir.`, act: 'rec-banks' });
   if (!hasData) return A;
-  if (!odConnected()) A.push({ lvl: 'warn', ic: '↑', t: od.account() ? 'Reconnectez OneDrive' : 'Sauvegarde non activée', s: od.account() ? 'La connexion a expiré : vos dernières modifications ne sont pas sauvegardées.' : 'Vos données ne sont que sur ce téléphone. Connectez OneDrive pour les protéger.', act: 'backup' });
-  else if (BS.conflict) A.push({ lvl: 'warn', ic: '↑', t: 'Une sauvegarde OneDrive existe déjà', s: 'Choisissez de la restaurer ou de la remplacer.', act: 'backup' });
+  if (!cloudOk()) A.push({ lvl: 'warn', ic: '↑', t: cloud.account() ? 'Reconnectez ' + cloud.name() : 'Sauvegarde non activée', s: cloud.account() ? 'La connexion a expiré : vos dernières modifications ne sont pas sauvegardées.' : 'Vos données ne sont que sur ce téléphone. Connectez ' + servicesTxt() + ' pour les protéger.', act: 'backup' });
+  else if (BS.conflict) A.push({ lvl: 'warn', ic: '↑', t: 'Une sauvegarde ' + cloud.name() + ' existe déjà', s: 'Choisissez de la restaurer ou de la remplacer.', act: 'backup' });
   else if (BS.lastError && (!BS.lastOk || Date.now() - BS.lastOk > 86400000)) A.push({ lvl: 'warn', ic: '↑', t: 'Sauvegarde en échec', s: BS.lastError, act: 'backup' });
   else if (BS.lastOk && Date.now() - BS.lastOk > 3 * 86400000) A.push({ lvl: 'info', ic: '↑', t: 'Dernière sauvegarde ' + ago(BS.lastOk), s: 'Ouvrez l’appli avec internet pour sauvegarder.', act: 'backup' });
   return A;
@@ -81,7 +82,7 @@ function bankChips() {
 const photoUrls = {};
 async function photoUrl(id) { if (!id) return null; if (photoUrls[id]) return photoUrls[id]; const b = await store.getPhoto(id).catch(() => null); if (!b) return null; return (photoUrls[id] = URL.createObjectURL(b)); }
 
-/* ---------- Journal OneDrive (diagnostic) ---------- */
+/* ---------- Journal de connexion au cloud (diagnostic) ---------- */
 const LOG_KEY = 'od.log';
 const readLog = () => { try { return JSON.parse(localStorage.getItem(LOG_KEY)) || []; } catch { return []; } };
 const log = (ok, msg) => { const l = readLog(); l.unshift({ t: Date.now(), ok, msg }); try { localStorage.setItem(LOG_KEY, JSON.stringify(l.slice(0, 25))); } catch { /* */ } };
@@ -162,8 +163,8 @@ function vBienvenue() {
   </section>
   <section class="card welcome">
     <h2 class="h2">Vous avez déjà utilisé l’appli ?</h2>
-    <p>Récupérez vos données depuis votre sauvegarde OneDrive ou un fichier de sauvegarde.</p>
-    <button class="btn" data-act="${odConnected() ? 'restore' : 'od-login'}">Restaurer depuis OneDrive</button>
+    <p>Récupérez vos données depuis votre sauvegarde en ligne (${esc(servicesTxt())}) ou depuis un fichier de sauvegarde.</p>
+    <button class="btn" data-act="${cloudOk() ? 'restore' : 'cloud-pick'}">Restaurer depuis ${esc(cloudOk() ? cloud.name() : servicesTxt())}</button>
     <label class="btn" for="imp-file">Importer un fichier de sauvegarde</label>
     <input id="imp-file" type="file" accept="application/json,.json" hidden>
     <div id="confirm"></div>
@@ -384,7 +385,6 @@ function vDepenses() {
   </section>` : ''}`;
 }
 function vReglages() {
-  const acc = od.account();
   return `
   <section class="card"><div class="label" style="margin-bottom:4px">Compte</div><div class="rows">
     ${B().map(b => `<button class="row" data-act="bank:${esc(b.id)}"><div><b>${esc(b.nom)}</b><span>${b.rib ? 'RIB ' + esc(ribShort(b.rib)) + ' · ' : ''}Recalé ${fRel(bankRec(b))}</span></div><span class="val num">${money(b.solde)}</span><span class="go">›</span></button>`).join('')}
@@ -393,11 +393,11 @@ function vReglages() {
     <button class="row" data-act="mouvement"><div><b>Dépôt / retrait</b><span>Déposer des espèces à la banque ou retirer au guichet</span></div><span class="go">›</span></button>
   </div></section>
   <section class="card"><div class="label" style="margin-bottom:4px">Sauvegarde et export</div><div class="rows">
-    <button class="row" data-act="lock"><div><b>Verrouillage</b><span>${lock.enabled() ? (lock.hasBiometric() ? 'Actif · Face ID et code' : 'Actif · code') : 'Désactivé · protéger l’appli par Face ID'}</span></div><span class="go">›</span></button>
+    <button class="row" data-act="lock"><div><b>Verrouillage</b><span>${lock.enabled() ? (lock.hasBiometric() ? 'Actif · ' + BIO.etCode : 'Actif · code') : 'Désactivé · protéger l’appli par ' + BIO.nom}</span></div><span class="go">›</span></button>
     <button class="row" data-act="ocr"><div><b>Lecture des photos (chèques, tickets)</b><span>${ocr.hasKey() ? (ocr.autoRead() ? 'Active : lecture dès la photo' : 'Active : au choix, photo par photo') : 'Désactivée · ajouter une clé API'}</span></div><span class="go">›</span></button>
-    <button class="row" data-act="backup"><div><b>Sauvegarde OneDrive</b><span class="${odConnected() && !BS.conflict && !BS.lastError ? '' : 'warnt'}">${esc(backupLine())}</span></div><span class="go">›</span></button>
+    <button class="row" data-act="backup"><div><b>Sauvegarde ${cloud.account() ? esc(cloud.name()) : 'automatique'}</b><span class="${cloudOk() && !BS.conflict && !BS.lastError ? '' : 'warnt'}">${esc(backupLine())}</span></div><span class="go">›</span></button>
     <button class="row" data-act="xlsx"><div><b>Exporter en Excel</b><span>Échéances, prévisions, récurrents, dépenses, dettes et synthèse mensuelle</span></div><span class="go">›</span></button>
-    <button class="row" data-act="cal-all"><div><b>Ajouter les échéances au Calendrier</b><span>Chèques et LCN à venir, avec un rappel la veille</span></div><span class="go">›</span></button>
+    <button class="row" data-act="cal-all"><div><b>Ajouter les échéances ${ANDROID ? 'à l’agenda' : 'au Calendrier'}</b><span>${ANDROID ? 'Chèques et LCN à venir, dans Google Agenda' : 'Chèques et LCN à venir, avec un rappel la veille'}</span></div><span class="go">›</span></button>
   </div></section>
   <section class="card"><div class="sechead"><h2 class="h2">Mes récurrents</h2><span>${multi() && S.recs.some(r => r.actif) ? '<button class="more" data-act="rec-banks">Comptes</button> · ' : ''}<button class="more" data-act="form:recurrent">Ajouter</button></span></div><div class="list">
     ${S.recs.filter(r => r.actif).map(r => { const nx = nextOcc(S, r); return `<button class="item" data-act="rec:${esc(r.id)}|${nx ? key(nx) : ''}"><span class="catsq" style="background:${esc(cat(r.cat).c)}">${esc(r.libelle.charAt(0))}</span><span class="imain"><span class="ilabel">${esc(r.libelle)}</span><span class="isub"><span>${esc(freqL(r))}${r.estime ? ' · estimé' : ''}${r.espece ? ' · espèces' : multi() ? ' · ' + esc(bankName(r)) : ''}${r.auto === false || r.espece ? ' · à régler soi-même' : ''}</span>${finTxt(r)}</span></span><span class="iamt num ${r.sens === 'sortie' ? 'out' : 'in'}">${money(r.sens === 'sortie' ? -r.montant : r.montant, true)}</span></button>`; }).join('') || '<div class="empty">Aucun récurrent. Ajoutez crédit, loyer, abonnements, factures…</div>'}
@@ -601,7 +601,7 @@ async function sheetEffet(id) {
       <button class="btn primary" data-act="debite:${e.id}">${e.sens === 'recu' ? 'Marquer encaissé' : 'Marquer débité'}</button>
       <div class="btnrow"><button class="btn" data-act="reporter:${e.id}">Reporter</button><button class="btn danger" data-act="rejete:${e.id}">Rejeté</button></div>
       <div id="reportbox"></div>
-      <button class="btn" data-act="cal-effet:${e.id}">Ajouter au Calendrier</button>
+      <button class="btn" data-act="cal-effet:${e.id}">${CAL}</button>
       <button class="btn" data-act="form:effet:${e.id}">Modifier</button>` : `<button class="btn" data-act="rouvrir:${e.id}">Remettre à venir</button>`}
       <button class="btn danger" data-act="ask-del-effet:${e.id}">Supprimer</button>
       <div id="confirm"></div>
@@ -641,7 +641,7 @@ function sheetRec(k) {
     ${fait ? `<button class="btn" data-act="ask-annuler-regl:${esc(k)}">Annuler ce règlement</button>` : ''}
     ${saute ? `<button class="btn" data-act="retablir:${esc(k)}">Rétablir cette échéance</button>` : ''}
     <button class="btn" data-act="form:recurrent:${esc(r.id)}">Modifier le récurrent</button>
-    ${r.actif ? `<button class="btn" data-act="cal-rec:${esc(r.id)}">Ajouter au Calendrier (chaque échéance)</button>
+    ${r.actif ? `<button class="btn" data-act="cal-rec:${esc(r.id)}">${CAL} (chaque échéance)</button>
     <button class="btn danger" data-act="ask-stop-rec:${esc(r.id)}">Arrêter ce récurrent</button>` : ''}
     <div id="confirm"></div>
     </div>
@@ -836,44 +836,62 @@ function sheetAlertes() {
   const A = allAlerts();
   openSheet('Alertes', A.length ? `<div class="alerts">${A.map(alertHtml).join('')}</div>` : '<div class="empty">Rien à signaler.</div>');
 }
-const odConnected = () => { const a = od.account(); return !!(od.isConfigured() && a && (a.refresh || a.access)); };
+const cloudOk = () => cloud.connected();
+// Services proposés (« Google Drive ou OneDrive »), pour les textes.
+const servicesTxt = () => cloud.SERVICES.filter(id => cloud.isConfigured(id)).map(id => cloud.name(id)).join(' ou ') || 'le cloud';
+const CAL = ANDROID ? 'Ajouter à l’agenda' : 'Ajouter au Calendrier';
+const DOSSIER = { gdrive: 'Google Drive › Trésorerie Perso', onedrive: 'OneDrive › Applications' };
 function backupLine() {
-  if (!odConnected()) return od.account() ? 'OneDrive à reconnecter' : 'Non activée · connecter OneDrive';
+  if (!cloudOk()) return cloud.account() ? cloud.name() + ' à reconnecter' : 'Non activée · connecter ' + servicesTxt();
   if (BS.conflict) return 'En attente : une sauvegarde existe déjà';
   if (BS.lastOk) return 'Dernière sauvegarde ' + ago(BS.lastOk) + (BS.lastError ? ' · dernier essai en échec' : '');
   return BS.lastError ? 'En échec : ' + BS.lastError : 'Pas encore faite';
 }
+// Choix du service (ou reconnexion à celui qui a expiré).
+function connectHtml() {
+  const cur = cloud.current();
+  if (cur && cloud.account()) return `<p class="note" style="margin:0">La connexion à ${esc(cloud.name())} a expiré.${cur === 'onedrive' ? ' Cochez « Rester connecté » sur la page Microsoft.' : ''}</p>
+      <button class="btn primary" data-act="cloud-login:${cur}">Se reconnecter à ${esc(cloud.name())}</button>
+      <button class="link" data-act="cloud-change" style="align-self:flex-start;background:none;border:0;color:var(--muted);text-decoration:underline;font-size:13px">Choisir un autre service</button>`;
+  const desc = {
+    gdrive: cloud.isConfigured('gdrive') ? 'Compte Google · dossier « Trésorerie Perso » dans votre Drive' : 'Pas encore disponible : la clé Google de l’appli n’est pas installée',
+    onedrive: cloud.isConfigured('onedrive') ? 'Compte Microsoft · dossier OneDrive › Applications' : 'Pas encore disponible'
+  };
+  return `<p class="note" style="margin:0">Choisissez où l’appli sauvegarde vos données. Ensuite, tout est automatique : après chaque modification, plus une copie par jour (30 jours).</p>
+    ${cloud.SERVICES.map(id => `<button class="choice" data-act="cloud-login:${id}" ${cloud.isConfigured(id) ? '' : 'disabled'}><div><b>${esc(cloud.name(id))}</b><span>${esc(desc[id])}</span></div></button>`).join('')}`;
+}
+let bkMsg = null; // message affiché en haut de la fiche Sauvegarde
 function sheetBackup(msg) {
-  const acc = od.account(); const L = readLog();
-  const conn = odConnected();
+  bkMsg = msg || null;
+  const acc = cloud.account(); const L = readLog();
+  const conn = cloudOk();
   openSheet('Sauvegarde', `<div class="diag stack" style="gap:12px">
     ${msg ? `<div class="msg ${msg.err ? 'err' : ''}">${esc(msg.text)}</div>` : ''}
-    ${!conn ? `<p class="note" style="margin:0">${acc ? 'La connexion à OneDrive a expiré.' : 'Connectez votre compte Microsoft : l’appli sauvegardera vos données automatiquement dans OneDrive › Applications.'} Cochez « Rester connecté » sur la page Microsoft.</p>
-      <button class="btn primary" data-act="od-login">Se connecter à OneDrive</button>`
-    : `<dl><dt>Compte</dt><dd>${esc(acc.email || acc.name)}</dd><dt>Sauvegarde</dt><dd>${esc(backupLine())}</dd></dl>
-      ${BS.conflict ? `<div class="confirmbox" style="background:var(--warn-soft)"><span>Une sauvegarde existe déjà sur OneDrive (du ${esc(fdt(BS.conflict))}). Que voulez-vous faire ?</span>
+    ${!conn ? connectHtml()
+    : `<dl><dt>Service</dt><dd>${esc(cloud.name())}</dd><dt>Compte</dt><dd>${esc(acc.email || acc.name || '—')}</dd><dt>Dossier</dt><dd>${esc(DOSSIER[cloud.current()] || '')}</dd><dt>Sauvegarde</dt><dd>${esc(backupLine())}</dd></dl>
+      ${BS.conflict ? `<div class="confirmbox" style="background:var(--warn-soft)"><span>Une sauvegarde existe déjà sur ${esc(cloud.name())} (du ${esc(fdt(BS.conflict))}). Que voulez-vous faire ?</span>
         <button class="btn primary" data-act="restore-do:donnees.json">Restaurer cette sauvegarde sur ce téléphone</button>
         <button class="btn" data-act="bk-replace">Remplacer par les données de ce téléphone</button></div>` : ''}
       ${BS.lastError && !BS.conflict ? `<div class="msg err">Dernière erreur : ${esc(BS.lastError)}</div>` : ''}
       <div class="btnrow"><button class="btn primary" data-act="bk-now" ${BS.conflict ? 'disabled' : ''}>Sauvegarder maintenant</button><button class="btn" data-act="restore">Restaurer…</button></div>`}
     <div class="label" style="margin-top:6px">Fichier de secours</div>
-    <p class="note" style="margin:0">Un fichier avec toutes vos données et photos, à enregistrer où vous voulez (Fichiers → OneDrive).</p>
+    <p class="note" style="margin:0">Un fichier avec toutes vos données et photos, à enregistrer où vous voulez (${esc(RANGER.secours)}).</p>
     <div class="btnrow"><button class="btn" data-act="bk-export">Exporter un fichier</button><label class="btn" for="imp-file">Importer un fichier</label></div>
     <input id="imp-file" type="file" accept="application/json,.json" hidden>
     ${AV ? `<div class="label" style="margin-top:6px">Retour en arrière</div>
     <p class="note" style="margin:0">Avant ${{ fichier: 'l’importation', retour: 'le dernier retour en arrière' }[AV.source] || 'la restauration'} du ${esc(fdt(AV.at))}, ce téléphone avait ${AV.effets} effet(s), ${AV.recurrents} récurrent(s), ${AV.depenses} dépense(s)${AV.dettes ? ' et ' + AV.dettes + ' dette(s)' : ''}.</p>
     <button class="btn" data-act="ask-undo-import">Revenir à ces données</button>` : ''}
     <div id="confirm"></div>
-    ${conn ? '<button class="link" data-act="od-logout" style="align-self:flex-start;background:none;border:0;color:var(--muted);text-decoration:underline;font-size:13px">Se déconnecter de OneDrive</button>' : ''}
+    ${conn ? `<button class="link" data-act="cloud-logout" style="align-self:flex-start;background:none;border:0;color:var(--muted);text-decoration:underline;font-size:13px">Se déconnecter de ${esc(cloud.name())} (ou changer de service)</button>` : ''}
     ${L.length ? `<details><summary class="label" style="cursor:pointer">Journal de connexion</summary><ul class="journal">${L.map(e => `<li class="${e.ok ? 'ok' : 'err'}"><time>${esc(fdt(e.t))}</time><span>${esc(e.msg)}</span></li>`).join('')}</ul></details>` : ''}
   </div>`);
 }
 async function sheetRestore() {
-  if (!odConnected()) { sheetBackup({ text: 'Connectez d’abord OneDrive.', err: true }); return; }
+  if (!cloudOk()) { sheetBackup({ text: 'Connectez d’abord un service de sauvegarde.', err: true }); return; }
   openSheet('Restaurer', '<div class="msg">Recherche des sauvegardes…</div>');
   try {
     const [last, list] = await Promise.all([backup.latest(), backup.versions()]);
-    if (!last && !list.length) { openSheet('Restaurer', `<div class="empty">Aucune sauvegarde trouvée sur ce compte OneDrive.</div>`); return; }
+    if (!last && !list.length) { openSheet('Restaurer', `<div class="empty">Aucune sauvegarde trouvée sur ce compte ${esc(cloud.name())}.</div>`); return; }
     const n = last ? `${(last.data.effets || []).length} effets, ${(last.data.recurrents || []).length} récurrents, ${(last.data.depenses || []).length} dépenses` + ((last.data.dettes || []).length ? `, ${last.data.dettes.length} dettes` : '') : '';
     openSheet('Restaurer', `<div class="stack" style="gap:10px">
       <p class="note" style="margin:0">Les données de ce téléphone seront remplacées par la sauvegarde choisie. Une copie est gardée : vous pourrez revenir en arrière depuis Réglages → Sauvegarde.</p>
@@ -1037,7 +1055,7 @@ function showLock(msg) {
     <img src="./icons/icon-192.png" alt="" width="64" height="64">
     <h2>Trésorerie Perso</h2>
     ${msg ? `<div class="msg err">${esc(msg)}</div>` : ''}
-    ${lock.hasBiometric() ? '<button class="btn primary" data-act="unlock-bio">Déverrouiller avec Face ID</button>' : ''}
+    ${lock.hasBiometric() ? `<button class="btn primary" data-act="unlock-bio">Déverrouiller ${BIO.avec}</button>` : ''}
     <form data-form="unlock"><label class="field"><span>Code</span><input id="lock-pin" name="pin" type="password" inputmode="numeric" autocomplete="off" required></label><button class="btn ${lock.hasBiometric() ? '' : 'primary'}" type="submit">Déverrouiller avec le code</button></form>
   </div>`;
   el.hidden = false;
@@ -1047,14 +1065,14 @@ function sheetLock(msg) {
   const on = lock.enabled();
   openSheet('Verrouillage', `<div class="stack" style="gap:12px">
     ${msg ? `<div class="msg ${msg.err ? 'err' : ''}">${esc(msg.text)}</div>` : ''}
-    <p class="note" style="margin:0">L’appli demande Face ID (ou votre code) à l’ouverture et après une minute en arrière-plan. Le code sert aussi de secours si Face ID ne marche pas : notez-le.</p>
-    ${on ? `<div class="toggle-row"><div><b>Verrouillage actif</b><span>${lock.hasBiometric() ? 'Face ID et code' : 'Code uniquement'}</span></div></div>
-      ${lock.hasBiometric() ? '' : '<button class="btn primary" data-act="lock-bio">Activer Face ID</button>'}
+    <p class="note" style="margin:0">L’appli demande ${BIO.nom} (ou votre code) à l’ouverture et après une minute en arrière-plan. Le code sert aussi de secours si ${BIO.nom} ne marche pas : notez-le.</p>
+    ${on ? `<div class="toggle-row"><div><b>Verrouillage actif</b><span>${lock.hasBiometric() ? BIO.etCode : 'Code uniquement'}</span></div></div>
+      ${lock.hasBiometric() ? '' : `<button class="btn primary" data-act="lock-bio">${BIO.activer}</button>`}
       <form data-form="lock-off"><label class="field"><span>Code actuel, pour désactiver</span><input id="lk-off" name="pin" type="password" inputmode="numeric" autocomplete="off" required></label><button class="btn danger" type="submit">Désactiver le verrouillage</button></form>`
     : `<form data-form="lock-on">
       <label class="field"><span>Choisissez un code (4 à 8 chiffres)</span><input id="lk-1" name="pin" type="password" inputmode="numeric" autocomplete="off" pattern="[0-9]{4,8}" required></label>
       <label class="field"><span>Confirmez le code</span><input id="lk-2" name="pin2" type="password" inputmode="numeric" autocomplete="off" pattern="[0-9]{4,8}" required></label>
-      <button class="btn primary" type="submit">Activer (Face ID + code)</button>
+      <button class="btn primary" type="submit">Activer (${BIO.court} + code)</button>
     </form>`}
   </div>`);
 }
@@ -1136,8 +1154,8 @@ async function onClick(ev) {
     }
     case 'simul': sheetSimul(); break;
     case 'lock': sheetLock(); break;
-    case 'unlock-bio': lock.unlockBiometric().then(() => hideLock()).catch(e => showLock('Face ID n’a pas abouti. Réessayez ou utilisez le code. (' + (e && e.name || 'Erreur') + ')')); break;
-    case 'lock-bio': { const p = lock.addBiometric(); t.disabled = true; t.textContent = 'Face ID…'; const r = await p; render(); sheetLock(r.biometric ? { text: 'Face ID activé.' } : { text: r.error, err: true }); break; }
+    case 'unlock-bio': lock.unlockBiometric().then(() => hideLock()).catch(e => showLock(BIO.echec + '. Réessayez ou utilisez le code. (' + (e && e.name || 'Erreur') + ')')); break;
+    case 'lock-bio': { const p = lock.addBiometric(); t.disabled = true; t.textContent = BIO.court + '…'; const r = await p; render(); sheetLock(r.biometric ? { text: BIO.active } : { text: r.error, err: true }); break; }
     case 'simul-create': { const v = simulValues(); formEffet(null, v.date, { montant: v.montant, type: v.type, banque: v.banque }); break; }
     case 'dup-ok': { const f = t.closest('form'); f.dataset.dupok = '1'; f.requestSubmit(); break; }
     case 'search-clear': S.ui.q = ''; render(); break;
@@ -1157,17 +1175,22 @@ async function onClick(ev) {
       catch (e) { sheetBackup({ text: 'Restauration impossible : ' + e.message, err: true }); }
       break;
     }
-    case 'bk-now': t.disabled = true; t.textContent = 'Sauvegarde…'; await backup.run(); BS = await backup.state(); sheetBackup(BS.lastError ? { text: BS.lastError, err: true } : { text: 'Sauvegardé sur OneDrive.' }); break;
-    case 'bk-replace': await backup.run({ replace: true }); BS = await backup.state(); sheetBackup(BS.lastError ? { text: BS.lastError, err: true } : { text: 'Sauvegarde OneDrive remplacée par les données de ce téléphone.' }); render(); break;
-    case 'bk-export': try { await shareFile(await backup.exportFile(), 'Fichier prêt. Choisissez « Enregistrer dans Fichiers » puis OneDrive.'); } catch (e) { toast('Export impossible : ' + e.message); } break;
-    case 'xlsx': try { await shareFile(excelFile(), 'Classeur prêt : ouvrez-le dans Excel ou enregistrez-le dans Fichiers.'); } catch (e) { toast('Export impossible : ' + e.message); } break;
-    case 'cal-effet': { const e = S.effets.find(x => x.id === arg); sheetCal(buildIcs([effetEvent(e)]), `${typeL(e)} ${e.tiers}`, 'Un rappel la veille de l’échéance, à 9 h.'); break; }
+    case 'bk-now': case 'bk-replace': {
+      if (!navigator.onLine) { sheetBackup({ text: 'Pas de connexion internet : la sauvegarde partira dès le retour du réseau.', err: true }); break; }
+      t.disabled = true; t.textContent = 'Sauvegarde…';
+      const r = await backup.run({ replace: a === 'bk-replace' });
+      if (r === 'reconnexion') { sheetBackup({ text: 'Connexion à ' + cloud.name() + ' expirée : reconnexion…' }); autoReconnect(true); break; }
+      BS = await backup.state(); render();
+      sheetBackup(BS.lastError ? { text: BS.lastError, err: true } : { text: a === 'bk-replace' ? 'Sauvegarde ' + cloud.name() + ' remplacée par les données de ce téléphone.' : 'Sauvegardé sur ' + cloud.name() + '.' }); break; }
+    case 'bk-export': try { await shareFile(await backup.exportFile(), RANGER.okSecours); } catch (e) { toast('Export impossible : ' + e.message); } break;
+    case 'xlsx': try { await shareFile(excelFile(), RANGER.okExcel); } catch (e) { toast('Export impossible : ' + e.message); } break;
+    case 'cal-effet': { const e = S.effets.find(x => x.id === arg); sheetCal([effetEvent(e)], `${typeL(e)} ${e.tiers}`, 'Échéance du ' + fD(e.date) + '.'); break; }
     case 'cal-rec': { const r = S.recs.find(x => x.id === arg); const nx = occurrences(r, TODAY, D(400))[0]; if (!nx) { toast('Aucune échéance à venir pour ce récurrent.'); break; }
-      sheetCal(buildIcs([{ uid: 'rec-' + r.id, date: nx, rrule: rruleFor(r), title: `${r.libelle} : ${money(r.montant)}${r.estime ? ' (estimé)' : ''}`, description: freqL(r) + '. Ajouté par Trésorerie Perso.' }]), r.libelle, 'Un événement répété (' + freqL(r).toLowerCase() + '), avec un rappel la veille à 9 h.'); break; }
+      sheetCal([{ uid: 'rec-' + r.id, date: nx, rrule: rruleFor(r), title: `${r.libelle} : ${money(r.montant)}${r.estime ? ' (estimé)' : ''}`, description: freqL(r) + '. Ajouté par Trésorerie Perso.' }], r.libelle, 'Un événement répété (' + freqL(r).toLowerCase() + ').'); break; }
     case 'cal-all': { const L = S.effets.filter(e => isOpen(e) && e.date >= TODAY).sort((a, b) => a.date - b.date);
       if (!L.length) { toast('Aucun chèque ni LCN à venir.'); break; }
-      sheetCal(buildIcs(L.map(effetEvent)), L.length + ' échéance' + (L.length > 1 ? 's' : ''), `${L.length} chèque(s) et LCN à venir, chacun avec un rappel la veille à 9 h. Les récurrents s’ajoutent un par un depuis leur fiche.`); break; }
-    case 'cal-share': try { await shareFile(new File([pendingIcs], 'rappels-tresorerie.ics', { type: 'text/calendar' }), 'Choisissez Calendrier dans la liste.'); } catch (e) { toast(e.message); } break;
+      sheetCal(L.map(effetEvent), L.length + ' échéance' + (L.length > 1 ? 's' : ''), `${L.length} chèque(s) et LCN à venir. Les récurrents s’ajoutent un par un depuis leur fiche.`); break; }
+    case 'cal-share': try { await shareFile(new File([pendingIcs], 'rappels-tresorerie.ics', { type: 'text/calendar' }), ANDROID ? 'Choisissez votre agenda dans la liste.' : 'Choisissez Calendrier dans la liste.'); } catch (e) { toast(e.message); } break;
     case 'pm': { const i = t.parentElement.querySelector('input'); const v = i.value.trim();
       i.value = /^[-−]/.test(v) ? v.replace(/^[-−]\s*/, '') : '-' + v; i.classList.toggle('neg', i.value.startsWith('-')); i.focus(); break; }
     case 'confirm-cancel': { const b = t.closest('#confirm'); if (b) b.innerHTML = ''; break; }
@@ -1206,8 +1229,9 @@ async function onClick(ev) {
     case 'ocr-auto': ocr.setAutoRead(!ocr.autoRead()); sheetOcr({ text: ocr.autoRead() ? 'Les photos seront lues dès qu’elles sont prises.' : 'Un bouton « Lire avec Claude » apparaîtra sous chaque photo : vous choisissez.' }); render(); break;
     case 'ocr-del': ocr.setKey(''); sheetOcr({ text: 'Clé retirée de ce téléphone.' }); render(); break;
     case 'ocr-test': t.disabled = true; t.textContent = 'Test…'; try { await ocr.testKey(); sheetOcr({ text: 'La clé fonctionne. La lecture automatique est active.' }); } catch (e) { sheetOcr({ text: e.message, err: true }); } break;
-    case 'od-login': od.login(); break;
-    case 'od-logout': od.logout(); log(true, 'Déconnexion'); sheetBackup(); render(); break;
+    case 'cloud-login': if (cloud.isConfigured(arg)) cloud.login(arg); break;
+    case 'cloud-pick': openSheet('Restaurer', `<div class="stack" style="gap:12px">${connectHtml()}</div>`); break;
+    case 'cloud-change': case 'cloud-logout': { const n = cloud.name(); cloud.logout(); log(true, 'Déconnexion de ' + n); BS = await backup.state(); render(); sheetBackup(); break; }
     case 'import-confirm': {
       const f = pendingImport; pendingImport = null; if (!f) break;
       try { await backup.importFile(f); await reloadData(); backup.schedule(1000); go('accueil'); toast('Fichier importé.'); }
@@ -1254,7 +1278,7 @@ async function onSubmit(ev) {
       const file = $('#f-photo').files[0];
       if (file) {
         const blob = pendingPhoto || await compress(file); pendingPhoto = null; ocrRun++;
-        const old = e.photoId, pid = uid(); await store.savePhoto(pid, blob); e.photoId = pid; // nouvel identifiant : la sauvegarde OneDrive envoie la nouvelle image
+        const old = e.photoId, pid = uid(); await store.savePhoto(pid, blob); e.photoId = pid; // nouvel identifiant : la sauvegarde en ligne envoie la nouvelle image
         if (old) { persist(store.removePhoto(old)); if (photoUrls[old]) { URL.revokeObjectURL(photoUrls[old]); delete photoUrls[old]; } }
       }
       if (!prev) S.effets.push(e);
@@ -1353,7 +1377,7 @@ async function onSubmit(ev) {
       if (!/^\d{4,8}$/.test(a)) throw new Error('Le code doit faire 4 à 8 chiffres.');
       if (a !== b) throw new Error('Les deux codes sont différents.');
       const r = await lock.setup(a); render();
-      sheetLock(r.biometric ? { text: 'Verrouillage activé avec Face ID et code.' } : { text: 'Verrouillage activé avec le code seulement. ' + r.error, err: true });
+      sheetLock(r.biometric ? { text: 'Verrouillage activé ' + BIO.avec + ' et le code.' } : { text: 'Verrouillage activé avec le code seulement. ' + r.error, err: true });
     }
     if (k === 'lock-off') { if (await lock.checkPin(String(fd.get('pin')))) { lock.disable(); render(); sheetLock({ text: 'Verrouillage désactivé.' }); } else throw new Error('Code incorrect.'); }
     if (k === 'regler') {
@@ -1577,25 +1601,50 @@ const effetEvent = e => ({
   description: `${typeL(e)}${e.numero ? ' n° ' + e.numero : ''} · ${e.sens === 'recu' ? 'tireur' : 'bénéficiaire'} : ${e.tiers}.` + (e.sens === 'emis' ? ' Vérifiez la provision sur le compte.' : '') + ' Ajouté par Trésorerie Perso.'
 });
 let pendingIcs = '';
-function sheetCal(ics, title, detail) {
-  pendingIcs = ics;
-  openSheet('Ajouter au Calendrier', `<div class="stack" style="gap:12px">
+// Lien « nouvel événement » de Google Agenda (journée entière ; répétition éventuelle).
+const ymd = d => key(d).replace(/-/g, '');
+function gcalUrl(ev) {
+  const end = new Date(ev.date); end.setDate(end.getDate() + 1);
+  const q = new URLSearchParams({ action: 'TEMPLATE', text: ev.title, dates: ymd(ev.date) + '/' + ymd(end), details: ev.description || '' });
+  if (ev.rrule) q.set('recur', 'RRULE:' + ev.rrule);
+  return 'https://calendar.google.com/calendar/render?' + q;
+}
+function sheetCal(events, title, detail) {
+  pendingIcs = buildIcs(events);
+  if (ANDROID) {
+    openSheet('Ajouter à l’agenda', `<div class="stack" style="gap:12px">
     <p class="note" style="margin:0"><b>${esc(title)}</b><br>${esc(detail)}</p>
-    <a class="btn primary" href="data:text/calendar;charset=utf-8,${encodeURIComponent(ics)}" target="_blank" rel="noopener">Ouvrir dans Calendrier</a>
+    ${events.length === 1 ? `<a class="btn primary" href="${esc(gcalUrl(events[0]))}" target="_blank" rel="noopener">Ouvrir dans Google Agenda</a>`
+    : `<div class="list">${events.map(ev => `<a class="item" href="${esc(gcalUrl(ev))}" target="_blank" rel="noopener"><span class="imain"><span class="ilabel">${esc(ev.title)}</span><span class="isub"><span>${esc(fDate(ev.date))}</span></span></span><span class="go">›</span></a>`).join('')}</div>`}
     <button class="btn" data-act="cal-share">Partager le fichier .ics</button>
-    <p class="note" style="margin:0">L’iPhone affiche l’événement : touchez « Ajouter » (ou « Tout ajouter »). Si rien ne s’ouvre, utilisez « Partager le fichier » puis choisissez Calendrier. Ajouter deux fois la même échéance crée un doublon.</p>
+    <p class="note" style="margin:0">${events.length === 1 ? 'Google Agenda' : 'Touchez chaque échéance : Google Agenda'} s’ouvre avec l’événement prêt, touchez « Enregistrer ». Le rappel suit les notifications par défaut de votre agenda. Le fichier .ics sert pour les autres agendas (Samsung Calendar…). Ajouter deux fois la même échéance crée un doublon.</p>
+  </div>`);
+    return;
+  }
+  openSheet('Ajouter au Calendrier', `<div class="stack" style="gap:12px">
+    <p class="note" style="margin:0"><b>${esc(title)}</b><br>${esc(detail)} Rappel la veille à 9 h.</p>
+    <a class="btn primary" href="data:text/calendar;charset=utf-8,${encodeURIComponent(pendingIcs)}" target="_blank" rel="noopener">Ouvrir dans Calendrier</a>
+    <button class="btn" data-act="cal-share">Partager le fichier .ics</button>
+    <p class="note" style="margin:0">Le téléphone affiche l’événement : touchez « Ajouter » (ou « Tout ajouter »). Si rien ne s’ouvre, utilisez « Partager le fichier » puis choisissez Calendrier. Ajouter deux fois la même échéance crée un doublon.</p>
   </div>`);
 }
 
-/* ---------- OneDrive ---------- */
-// Jeton de renouvellement expiré (24 h) : aller-retour silencieux chez Microsoft, au plus une fois par 10 minutes.
+/* ---------- Connexion au cloud ---------- */
+// Jeton expiré (Google : 1 h ; Microsoft : 24 h) : aller-retour silencieux chez Google ou Microsoft,
+// au plus une fois par 10 minutes. Revient sur l'appli tout seul si la session est encore ouverte.
 function autoReconnect(force) {
-  const k = 'od.silentAt'; let last = 0;
+  const k = 'cloud.silentAt'; let last = 0;
   try { last = Number(localStorage.getItem(k) || 0); } catch { /* */ }
   if (!force && Date.now() - last < 10 * 60000) return false;
   try { localStorage.setItem(k, String(Date.now())); } catch { /* */ }
-  od.login({ silent: true });
+  cloud.login(undefined, { silent: true });
   return true;
+}
+// Faut-il renouveler la connexion ? Jamais pendant une saisie (fiche ouverte), ni si Google a refusé la reconnexion silencieuse.
+async function needsRenew() {
+  const a = cloud.account();
+  if (!a || a.lost || !cloud.isConfigured() || !navigator.onLine || root().innerHTML) return false;
+  try { return !(await cloud.getToken()); } catch { return false; }
 }
 
 /* ---------- Mises à jour ---------- */
@@ -1625,7 +1674,9 @@ async function start() {
   document.addEventListener('visibilitychange', async () => {
     if (document.hidden) { hiddenAt = Date.now(); backup.flush(); return; } // l'appli passe en arrière-plan : envoyer tout de suite
     if (lock.enabled() && !locked && hiddenAt && Date.now() - hiddenAt > 60000) showLock();
-    if (refreshToday()) { await applyAuto(); render(); } checkUpdate(); backup.schedule(1500);
+    if (refreshToday()) { await applyAuto(); render(); } checkUpdate();
+    if (await needsRenew() && autoReconnect(false)) return; // connexion expirée pendant que l'appli dormait
+    backup.schedule(1500);
   });
   document.addEventListener('input', ev => {
     const t = ev.target;
@@ -1640,14 +1691,19 @@ async function start() {
   if (lock.enabled()) showLock();
   window.addEventListener('online', () => backup.schedule(1500));
   store.setOnChange(() => backup.schedule());
-  backup.onStatus(async () => { BS = await backup.state(); if (!root().innerHTML) render(); });
+  backup.onStatus(async () => {
+    const p = BS; BS = await backup.state();
+    if (!root().innerHTML) render();
+    // Fiche Sauvegarde ouverte (et rien en cours de confirmation) : l'actualiser quand la sauvegarde aboutit ou trouve une sauvegarde existante.
+    else if ($('#sheetbody .diag') && !($('#confirm') && $('#confirm').innerHTML) && (p.conflict !== BS.conflict || p.lastOk !== BS.lastOk || p.lastError !== BS.lastError)) sheetBackup(bkMsg);
+  });
 
   let odMsg = null;
   try {
-    const r = await od.handleRedirect();
-    if (r && r.tokens) { log(true, r.silent ? 'Reconnexion automatique réussie' : 'Connexion à OneDrive'); if (!r.silent) odMsg = { text: 'Connecté à OneDrive.' }; }
-    if (r && r.silentFailed) log(false, 'Reconnexion automatique impossible (' + r.reason + ')');
-  } catch (e) { log(false, 'Connexion : ' + e.message); odMsg = { text: e.message, err: true }; }
+    const r = await cloud.handleRedirect();
+    if (r && r.tokens) { log(true, r.silent ? 'Reconnexion automatique à ' + r.nom + ' réussie' : 'Connexion à ' + r.nom); if (!r.silent) odMsg = { text: 'Connecté à ' + r.nom + '. La sauvegarde est automatique.' }; }
+    if (r && r.silentFailed) log(false, 'Reconnexion automatique à ' + r.nom + ' impossible (' + r.reason + ')');
+  } catch (e) { log(false, 'Connexion' + (e.service ? ' à ' + e.service : '') + ' : ' + e.message); odMsg = { text: e.message, err: true }; }
 
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => { /* hors connexion indisponible */ });
   try { if (navigator.storage && navigator.storage.persist && !(await navigator.storage.persisted())) await navigator.storage.persist(); } catch { /* */ }
@@ -1661,9 +1717,9 @@ async function start() {
   }
   checkUpdate();
 
-  const acc = od.account();
-  if (od.isConfigured() && acc) {
-    try { const t = await od.getToken(); if (!t && navigator.onLine && autoReconnect(false)) return; }
+  const acc = cloud.account();
+  if (cloud.isConfigured() && acc) {
+    try { const t = await cloud.getToken(); if (!t && !acc.lost && navigator.onLine && autoReconnect(false)) return; }
     catch (e) { log(false, 'Renouvellement au démarrage : ' + e.message); }
     backup.run(); // sauvegarde à l'ouverture
   }

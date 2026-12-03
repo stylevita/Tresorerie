@@ -1,6 +1,6 @@
 # Trésorerie Perso — Conception
 
-Application personnelle sur iPhone pour **anticiper les paiements à venir** (chèques, LCN, charges récurrentes) et **comprendre ses dépenses** afin de les optimiser.
+Application personnelle sur iPhone et Android pour **anticiper les paiements à venir** (chèques, LCN, charges récurrentes) et **comprendre ses dépenses** afin de les optimiser.
 
 Maquette cliquable : https://claude.ai/artifact/J67ZvXHaSkvssiZSQoajW8 (fichier `maquette.html`)
 
@@ -10,7 +10,7 @@ Maquette cliquable : https://claude.ai/artifact/J67ZvXHaSkvssiZSQoajW8 (fichier 
 
 | Sujet | Décision |
 |---|---|
-| Plateforme | iPhone, sans Mac → **PWA** installée depuis Safari (« Sur l'écran d'accueil ») |
+| Plateforme | iPhone, sans Mac → **PWA** installée depuis Safari (« Sur l'écran d'accueil ») ; aussi Android (Chrome → « Installer l'application »), textes adaptés (empreinte au lieu de Face ID, Google Agenda) |
 | Hébergement | **GitHub Pages** (gratuit, https) |
 | Notifications | Pas de notifications push. **Centre d'alertes dans l'appli** + option **rappel dans le Calendrier iPhone** (fichier .ics avec alarme la veille) |
 | Usage | Personnel, un seul compte bancaire, devise DH |
@@ -18,7 +18,7 @@ Maquette cliquable : https://claude.ai/artifact/J67ZvXHaSkvssiZSQoajW8 (fichier 
 | Photo | Photo du chèque / de la LCN, compressée |
 | Catégories | Liste prédéfinie modifiable |
 | Dépenses quotidiennes | **Déduites du solde** par défaut ; case « payé en espèces » pour les exclure |
-| Sauvegarde | **Automatique sur OneDrive** (connexion Microsoft) + sauvegarde manuelle de secours |
+| Sauvegarde | **Automatique sur Google Drive ou OneDrive** (au choix, un seul à la fois) + sauvegarde manuelle de secours |
 | Export | Excel (.xlsx) |
 | Lecture des chèques | **IA Claude** (`claude-opus-5-5`, vision + JSON structuré) à la prise de photo ; clé API saisie dans Réglages, stockée sur le téléphone ; l'utilisateur vérifie avant d'enregistrer |
 | Priorité | Simplicité : 4 onglets, ajout en 3 taps maximum |
@@ -35,7 +35,7 @@ Maquette cliquable : https://claude.ai/artifact/J67ZvXHaSkvssiZSQoajW8 (fichier 
 | **+** | Chèque/LCN · Charge récurrente · Dépense du jour · Dette |
 | **Dépenses** | Total du mois vs mois précédent, répartition fixe / chèques-LCN / quotidien, barres par catégorie, poste en plus forte hausse, détail par jour |
 | **Dettes** | Reste à payer total, liste des dettes en cours (envers qui, commentaire, reste, barre payé / à venir), dettes soldées. Fiche d'une dette : montants, paiements liés, « Ajouter un paiement » (chèque ou LCN, en plusieurs fois, dépense) |
-| **Réglages** (bouton en haut) | Solde, sauvegarde OneDrive, restauration, export Excel, rappels Calendrier, récurrents, catégories |
+| **Réglages** (bouton en haut) | Solde, sauvegarde Google Drive ou OneDrive, restauration, export Excel, rappels Calendrier, récurrents, catégories |
 
 ---
 
@@ -122,21 +122,24 @@ Un chèque ou une LCN rejeté ne compte plus. « Couverte » : reste ≤ 0 mais 
 | Orange | À payer aujourd'hui (nombre + total) |
 | Orange | Récurrent automatique estimé prélevé dans les 7 derniers jours : montant réel à confirmer |
 | Bleu | Dette soldée alors qu'un récurrent la rembourse encore |
-| Bleu | Sauvegarde : dernière sauvegarde réussie il y a plus de 7 jours, ou connexion OneDrive à renouveler |
+| Bleu | Sauvegarde : dernière sauvegarde réussie il y a plus de 7 jours, ou connexion Google Drive / OneDrive à renouveler |
 
 ---
 
-## 6. Sauvegarde OneDrive automatique
+## 6. Sauvegarde automatique (Google Drive ou OneDrive)
 
-- Connexion Microsoft une fois (MSAL.js, flux PKCE, sans serveur). Droit demandé : **dossier de l'application uniquement** (`Files.ReadWrite.AppFolder`) → l'appli ne voit que `OneDrive/Applications/Trésorerie Perso/`.
+- Service au choix dans Réglages → Sauvegarde (`lib/cloud.js` aiguille vers `lib/gdrive.js` ou `lib/onedrive.js`, même interface). Une connexion réussie à un service déconnecte l'autre.
+- **Google Drive** : connexion Google une fois (OAuth 2.0, flux « jeton » par redirection, sans serveur). Droit demandé : `drive.file` → l'appli ne voit que les fichiers qu'elle a créés, dans le dossier visible `Trésorerie Perso` de Mon Drive (retrouvé par une propriété cachée, même renommé ou déplacé). Pas de jeton de renouvellement : le jeton dure 1 h, puis aller-retour discret chez Google (`prompt=none`) à l'ouverture ou au retour dans l'appli, jamais pendant une saisie. Si Google refuse (session fermée), alerte « Reconnectez Google Drive », sans nouvel essai automatique.
+- **OneDrive** : connexion Microsoft une fois (flux PKCE, sans serveur). Droit demandé : **dossier de l'application uniquement** (`Files.ReadWrite.AppFolder`) → l'appli ne voit que `OneDrive/Applications/Trésorerie Perso/`.
+- Changement de service : l'état de sauvegarde retient le service (`meta.backup.provider`) ; au premier envoi sur le nouveau, l'appli cherche une sauvegarde existante (conflit → restaurer ou remplacer) et renvoie toutes les photos.
 - Déclenchement : à l'ouverture et quelques secondes après chaque modification (si en ligne).
 - Fichiers :
   - `donnees.json` : toutes les données (hors photos), écrasé à chaque fois ;
   - `historique/AAAA-MM-JJ.json` : une copie par jour, les 30 dernières conservées ;
   - `photos/<id>.jpg` : envoyées une seule fois.
-- Restauration : après réinstallation, « Restaurer depuis OneDrive » → choix de la version (dernière ou une date).
-- Si la connexion expire : alerte « Reconnecter OneDrive » (un tap). Les modifications restent sur le téléphone et partent à la reconnexion.
-- Secours : sauvegarde manuelle (fichier via la feuille de partage → Fichiers → OneDrive) et import d'un fichier.
+- Restauration : après réinstallation, « Restaurer depuis Google Drive ou OneDrive » → choix de la version (dernière ou une date).
+- Si la connexion expire : alerte « Reconnectez … » (un tap). Les modifications restent sur le téléphone et partent à la reconnexion.
+- Secours : sauvegarde manuelle (fichier via la feuille de partage → Drive, OneDrive, Fichiers…) et import d'un fichier.
 - Restauration et import **tout ou rien** : les données sont remplacées en une seule transaction (une erreur ne laisse rien à moitié effacé). Une copie des données d'avant est gardée sur le téléphone (`meta.avantImport`, hors sauvegarde) : Réglages → Sauvegarde → « Revenir à ces données ».
 - `navigator.storage.persist()` demandé au premier lancement.
 
@@ -154,11 +157,12 @@ Choix : **aucune étape de compilation**. Le code est du JavaScript moderne serv
 | PWA (hors connexion, icône, plein écran) | `manifest.webmanifest` + `sw.js` écrits à la main |
 | Stockage local | IndexedDB (`lib/db.js`) |
 | Connexion OneDrive | OAuth 2.0 + PKCE écrit à la main (`lib/onedrive.js`) + Microsoft Graph |
+| Connexion Google Drive | OAuth 2.0 (jeton par redirection) écrit à la main (`lib/gdrive.js`) + API Drive v3 |
 | Export Excel | Générateur .xlsx maison (`lib/xlsx.js`, sans bibliothèque) |
-| Rappels Calendrier | Fichiers .ics (`lib/ics.js`), alarme la veille à 9 h, récurrents en événements répétés |
+| Rappels Calendrier | Fichiers .ics (`lib/ics.js`), alarme la veille à 9 h, récurrents en événements répétés ; sur Android, liens « nouvel événement » de Google Agenda |
 | Hébergement | GitHub Pages, publié depuis la branche `main` |
 
-**Limite connue** : pour une appli web, Microsoft limite le jeton de renouvellement à 24 h. Au-delà, l'appli fait un aller-retour discret chez Microsoft (sans saisie si la session « Rester connecté » est ouverte). L'étape 0 vérifie que ça marche sur l'iPhone.
+**Limite connue** : pour une appli web, Microsoft limite le jeton de renouvellement à 24 h, et Google n'en donne pas (jeton d'1 h). Au-delà, l'appli fait un aller-retour discret chez Microsoft ou chez Google (sans saisie si la session est ouverte). L'étape 0 vérifie que ça marche sur l'iPhone.
 
 ---
 
@@ -171,6 +175,7 @@ Choix : **aucune étape de compilation**. Le code est du JavaScript moderne serv
    - adresse de retour : l'adresse GitHub Pages ;
    - noter l'**ID d'application (client)** et me le donner (ce n'est pas un secret).
    Je guiderai chaque écran au moment voulu.
+3. **Google** (pour Google Drive) : créer un « ID client OAuth » de type Application Web dans Google Cloud (étapes dans le README) et me le donner (pas un secret non plus).
 
 ---
 
@@ -185,7 +190,7 @@ Choix : **aucune étape de compilation**. Le code est du JavaScript moderne serv
 | 4 | Export Excel, rappels Calendrier (.ics), finitions | Version complète |
 
 
-## 10. État d'avancement (28/11/2026)
+## 10. État d’avancement (03/12/2026)
 
 | Étape | État |
 |---|---|
@@ -201,3 +206,4 @@ Choix : **aucune étape de compilation**. Le code est du JavaScript moderne serv
 | Multi-banque : comptes (intitulé, RIB, solde), banque sur chèques/LCN/récurrents/dépenses, filtre par banque, provision vérifiée banque par banque, virement entre comptes | ✅ v0.12.0 |
 | Récurrents : échéance réglée / en retard, paiement en espèces, lien à une dette, annuler un règlement, sauter une échéance, historique ; corrections (montant ajusté, historique gardé à la modification, échéancier sur la bonne banque, saisie des montants, restauration, photo remplacée) | ✅ v0.13.0 |
 | Solde à découvert (bouton ±), historique complet d’un récurrent avec totaux, restauration et import « tout ou rien » avec retour aux données d’avant | ✅ v0.14.0 |
+| Android : textes adaptés (empreinte, partage, Google Agenda) ; sauvegarde automatique au choix sur Google Drive ou OneDrive | ✅ v0.15.0 (Google Drive actif dès que l’ID client est dans `config.js`) |
