@@ -206,4 +206,4 @@ Choix : **aucune étape de compilation**. Le code est du JavaScript moderne serv
 | Multi-banque : comptes (intitulé, RIB, solde), banque sur chèques/LCN/récurrents/dépenses, filtre par banque, provision vérifiée banque par banque, virement entre comptes | ✅ v0.12.0 |
 | Récurrents : échéance réglée / en retard, paiement en espèces, lien à une dette, annuler un règlement, sauter une échéance, historique ; corrections (montant ajusté, historique gardé à la modification, échéancier sur la bonne banque, saisie des montants, restauration, photo remplacée) | ✅ v0.13.0 |
 | Solde à découvert (bouton ±), historique complet d’un récurrent avec totaux, restauration et import « tout ou rien » avec retour aux données d’avant | ✅ v0.14.0 |
-| Android : textes adaptés (empreinte, partage, Google Agenda) ; sauvegarde automatique au choix sur Google Drive ou OneDrive | ✅ v0.15.0 (Google Drive actif dès que l’ID client est dans `config.js`) |
+| Android : textes adaptés (empreinte, partage, Google Agenda) ; sauvegarde automatique au choix sur Google Drive ou OneDrive | ✅ v0.15.0 · ID client Google ajouté en v0.15.1 |
