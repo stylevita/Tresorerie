@@ -45,10 +45,12 @@ Maquette cliquable : https://claude.ai/artifact/J67ZvXHaSkvssiZSQoajW8 (fichier 
 `id, type (cheque|lcn), sens (emis|recu), montant, dateEcheance, tiers, numero?, note?, photoId?, statut (avenir|reporte|debite|rejete), dateStatut?, detteId?, creeLe, modifieLe`
 
 **Recurrent**
-`id, libelle, categorieId, montant, estime (bool), sens (sortie|entree), frequence (hebdo|mensuel|trimestriel|annuel), jour, dateDebut, dateFin?, actif, creeLe, modifieLe`
+`id, libelle, categorieId, montant, estime (bool), sens (sortie|entree), frequence (hebdo|mensuel|trimestriel|annuel), jour, dateDebut, dateFin?, actif, auto (bool), espece (bool), banque?, detteId?, creeLe, modifieLe`
+`espece` : payé ou reçu en espèces (jamais automatique, hors prévisions bancaires). `detteId` : récurrent qui rembourse une dette (sorties seulement).
 
-**Occurrence** (seulement quand une échéance récurrente est confirmée ou modifiée)
-`recurrentId, date, statut (debite|confirme), montantReel?`
+**Occurrence** (seulement quand une échéance récurrente est réglée, sautée ou ajustée ; clé `recurrentId|AAAA-MM-JJ`)
+`id, statut (debite = réglée | annule = sautée ou n'a pas eu lieu | prevu), montant?, auto (bool), confirme (bool), espece (bool), banque?, detteId?, rouvert (bool), regleLe?`
+L'échéance réglée garde l'endroit d'où l'argent est sorti (espèces ou banque) et la dette remboursée : l'annulation remet l'argent au bon endroit, même si le récurrent a changé depuis.
 
 **Depense**
 `id, montant, categorieId, date, note?, espece (bool), detteId?, creeLe, modifieLe`
@@ -61,7 +63,8 @@ Un chèque ou une LCN **émis**, ou une dépense, rembourse une dette quand il p
 `id, nom, couleur, ordre, archivee`
 
 **Compte**
-`solde, dateRecalage, derniereSauvegarde, rappelCalendrierParDefaut`
+`banques [{ id, nom, rib, solde, recalage }], solde (total), especes, recalage, autoDepuis, retardDepuis`
+`retardDepuis` : date à partir de laquelle une échéance non automatique non réglée est « en retard » (jour de la mise à jour v0.13.0 pour les données existantes).
 
 **Photo**
 `id, blob (JPEG ~150 Ko)`
@@ -86,13 +89,19 @@ Solde actuel
 Un effet dont l'échéance est passée mais pas confirmé compte **aujourd'hui** et apparaît « en retard ».
 
 **Récurrents** : le jour est ramené au dernier jour du mois si besoin (ex. 31 → 30 novembre). Un montant estimé confirmé devient la nouvelle estimation.
+- **Automatique** : appliqué au solde le lendemain de l'échéance (prélèvement, virement de salaire).
+- **Non automatique ou en espèces** : chaque échéance se marque « réglée » (✓ rapide, ou depuis sa fiche avec le montant réel). Tant qu'elle ne l'est pas, une échéance passée est **en retard** : elle compte aujourd'hui dans les prévisions et déclenche une alerte. Elle peut aussi être ignorée (n'a pas eu lieu) ; une échéance future peut être sautée.
+- **Espèces** : le règlement sort des espèces ; ces échéances ne comptent pas dans le solde bancaire prévu ni dans la vue d'une banque.
+- **Annuler un règlement** remet l'argent là d'où il est sorti ; l'échéance redevient à régler.
+- **Modifier un récurrent** sans changer son calendrier garde sa date de départ (les mois passés ne bougent pas). Si la fréquence ou le jour change et qu'il a déjà un historique, l'ancien s'arrête la veille et un nouveau prend le relais.
 
 **Dettes**
 ```
-Payé     = chèques/LCN liés débités + dépenses liées
+Payé     = chèques/LCN liés débités + dépenses liées + échéances de récurrent réglées
 À venir  = chèques/LCN liés « à venir » ou « reporté »
 Reste    = montant initial − payé − à venir
 ```
+Les échéances futures d'un récurrent lié ne sont pas déduites : elles comptent une fois réglées. Le formulaire propose le nombre d'échéances pour solder et la date de la dernière (ajustée au reste). Une alerte signale une dette soldée dont le récurrent est encore actif.
 Un chèque ou une LCN rejeté ne compte plus. « Couverte » : reste ≤ 0 mais des effets restent à débiter. « Soldée » : payé ≥ montant initial. Supprimer une dette garde ses paiements (sans lien). La dette elle-même ne change pas le solde : seuls ses paiements le font.
 
 **Statistiques du mois**
@@ -108,9 +117,11 @@ Un chèque ou une LCN rejeté ne compte plus. « Couverte » : reste ≤ 0 mais 
 | Niveau | Alerte |
 |---|---|
 | Rouge | Effet en retard (échéance passée, non confirmé) |
-| Rouge | Provision insuffisante : premier jour où le solde prévu passe sous 0 dans les 30 jours, avec le montant manquant |
+| Rouge | Échéance de récurrent non automatique en retard (regroupées par récurrent) |
+| Rouge | Provision insuffisante : premier jour où le solde prévu passe sous 0 dans les 30 jours, avec le plus gros manque sur la période |
 | Orange | À payer aujourd'hui (nombre + total) |
-| Orange | Récurrent estimé prélevé dans les 7 derniers jours : montant réel à confirmer |
+| Orange | Récurrent automatique estimé prélevé dans les 7 derniers jours : montant réel à confirmer |
+| Bleu | Dette soldée alors qu'un récurrent la rembourse encore |
 | Bleu | Sauvegarde : dernière sauvegarde réussie il y a plus de 7 jours, ou connexion OneDrive à renouveler |
 
 ---
@@ -187,3 +198,4 @@ Choix : **aucune étape de compilation**. Le code est du JavaScript moderne serv
 | Coût annuel des charges récurrentes, dépenses rapides (un tap, refaire), lecture des tickets de caisse, lecture des photos au choix | ✅ v0.10.0 |
 | Dettes : liste par personne ou organisme, paiements liés (chèques, LCN, dépenses), reste à payer, export Excel ; Réglages en haut à droite | ✅ v0.11.0 |
 | Multi-banque : comptes (intitulé, RIB, solde), banque sur chèques/LCN/récurrents/dépenses, filtre par banque, provision vérifiée banque par banque, virement entre comptes | ✅ v0.12.0 |
+| Récurrents : échéance réglée / en retard, paiement en espèces, lien à une dette, annuler un règlement, sauter une échéance, historique ; corrections (montant ajusté, historique gardé à la modification, échéancier sur la bonne banque, saisie des montants, restauration, photo remplacée) | ✅ v0.13.0 |
