@@ -137,6 +137,7 @@ Un chèque ou une LCN rejeté ne compte plus. « Couverte » : reste ≤ 0 mais 
 - Restauration : après réinstallation, « Restaurer depuis OneDrive » → choix de la version (dernière ou une date).
 - Si la connexion expire : alerte « Reconnecter OneDrive » (un tap). Les modifications restent sur le téléphone et partent à la reconnexion.
 - Secours : sauvegarde manuelle (fichier via la feuille de partage → Fichiers → OneDrive) et import d'un fichier.
+- Restauration et import **tout ou rien** : les données sont remplacées en une seule transaction (une erreur ne laisse rien à moitié effacé). Une copie des données d'avant est gardée sur le téléphone (`meta.avantImport`, hors sauvegarde) : Réglages → Sauvegarde → « Revenir à ces données ».
 - `navigator.storage.persist()` demandé au premier lancement.
 
 > ⚠️ Point technique à valider en premier : la connexion Microsoft depuis une PWA en mode écran d'accueil sur iOS (redirection vers login.microsoftonline.com puis retour dans l'appli). On le teste sur le vrai iPhone **avant** de construire le reste.
@@ -199,3 +200,4 @@ Choix : **aucune étape de compilation**. Le code est du JavaScript moderne serv
 | Dettes : liste par personne ou organisme, paiements liés (chèques, LCN, dépenses), reste à payer, export Excel ; Réglages en haut à droite | ✅ v0.11.0 |
 | Multi-banque : comptes (intitulé, RIB, solde), banque sur chèques/LCN/récurrents/dépenses, filtre par banque, provision vérifiée banque par banque, virement entre comptes | ✅ v0.12.0 |
 | Récurrents : échéance réglée / en retard, paiement en espèces, lien à une dette, annuler un règlement, sauter une échéance, historique ; corrections (montant ajusté, historique gardé à la modification, échéancier sur la bonne banque, saisie des montants, restauration, photo remplacée) | ✅ v0.13.0 |
+| Solde à découvert (bouton ±), historique complet d’un récurrent avec totaux, restauration et import « tout ou rien » avec retour aux données d’avant | ✅ v0.14.0 |

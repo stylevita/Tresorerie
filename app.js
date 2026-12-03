@@ -18,6 +18,7 @@ import {
 const S = { compte: null, effets: [], recs: [], occ: {}, deps: [], dettes: [], cats: [], ui: { tab: 'accueil', period: 'semaine', filtre: 'tous', mois: 0, echView: 'mois' } };
 let BS = { lastOk: 0, lastError: '', conflict: null }; // état de la sauvegarde OneDrive
 let pendingImport = null;
+let AV = null; // données d'avant la dernière restauration ou importation (pour revenir en arrière)
 // Alertes de trésorerie + alertes de sauvegarde
 function allAlerts() {
   if (!S.compte) return [];
@@ -153,7 +154,7 @@ function vBienvenue() {
     <p>Pour commencer, saisissez le solde actuel de votre compte bancaire, tel qu’il apparaît dans votre appli bancaire. Toutes les prévisions partiront de ce montant.</p>
     <form data-form="recaler">
       <label class="field"><span>Nom de la banque</span><input id="s-nom" name="nom" placeholder="Ex. BMCE, CIH, Attijariwafa…"></label>
-      <label class="field amount"><span>Solde bancaire (DH)</span><input id="s-solde" name="solde" type="text" inputmode="decimal" placeholder="0" required></label>
+      ${soldeField('Solde bancaire (DH)', 'id="s-solde" name="solde" placeholder="0" required')}
       <label class="field amount"><span>Espèces disponibles (DH)</span><input id="s-esp" name="especes" type="text" inputmode="decimal" placeholder="0"></label>
       <button class="btn primary" type="submit">Commencer</button>
     </form>
@@ -168,13 +169,14 @@ function vBienvenue() {
     <div id="confirm"></div>
   </section>`;
 }
+const bigNum = v => (v < 0 ? '−' : '') + nf.format(Math.abs(v)); // vrai signe moins (découvert)
 function heroTop() {
   const fb = filterBank();
   if (fb) return `<div class="label">Solde ${esc(fb.nom)}</div>
-    <div class="big num">${nf.format(S.compte.solde)}<small>DH</small></div>
+    <div class="big num">${bigNum(S.compte.solde)}<small>DH</small></div>
     <div class="pots"><span>Toutes banques <b class="num">${money(full().compte.solde)}</b></span>${fb.rib ? `<span>RIB <b class="mono">${esc(ribShort(fb.rib))}</b></span>` : ''}</div>`;
   return `<div class="label">Solde total</div>
-    <div class="big num">${nf.format(S.compte.solde + esp())}<small>DH</small></div>
+    <div class="big num">${bigNum(S.compte.solde + esp())}<small>DH</small></div>
     <div class="pots"><span>${multi() ? 'Banques' : 'Banque'} <b class="num">${money(S.compte.solde)}</b></span><span>Espèces <b class="num">${money(esp())}</b></span></div>`;
 }
 function vAccueil() {
@@ -645,19 +647,38 @@ function sheetRec(k) {
     </div>
     ${recHisto(r, k)}`);
 }
+// Échéance passée d'un récurrent : son statut et son montant.
+function histoInfo(r, d) {
+  const k = occKey(r, d), o = S.occ[k], lt = enRetard(S, r, d, o), fait = !!o && o.statut === 'debite', saute = !!o && o.statut === 'annule';
+  return { k, o, d, lt, fait, saute, m: o && o.montant != null ? o.montant : r.montant,
+    st: fait ? (r.sens === 'entree' ? 'Reçu' : o.auto ? 'Prélevé' : 'Réglé') : saute ? 'Ignorée' : lt ? 'En retard' : 'Passée' };
+}
+const histoRow = (r, x) => `<button class="item" data-act="rec:${esc(x.k)}"><span class="dblock ${x.lt ? 'late' : ''}"><b>${x.d.getDate()}</b><small>${fMonthShort(x.d)}</small></span>
+  <span class="imain"><span class="ilabel">${esc(fLong(x.d))}</span><span class="isub"><span class="tag ${x.fait ? 'ok' : x.lt ? 'late' : ''}">${x.st}</span>${x.fait && x.o.espece ? '<span class="tag">Espèces</span>' : ''}</span></span>
+  <span class="iamt num">${x.saute ? '—' : money(r.sens === 'sortie' ? -x.m : x.m, true)}</span></button>`;
 // Les 6 dernières échéances passées : pour vérifier, régler un oubli ou annuler un règlement.
 function recHisto(r, k) {
-  const from = addDays(TODAY, -400), L = occurrences(r, r.start > from ? r.start : from, D(-1)).filter(d => occKey(r, d) !== k).slice(-6).reverse();
+  const all = occurrences(r, r.start, D(-1)), L = all.filter(d => occKey(r, d) !== k).slice(-6).reverse();
   if (!L.length) return '';
-  const row = d => {
-    const kk = occKey(r, d), o = S.occ[kk], lt = enRetard(S, r, d, o), fait = o && o.statut === 'debite', saute = o && o.statut === 'annule';
-    const st = fait ? (r.sens === 'entree' ? 'Reçu' : o.auto ? 'Prélevé' : 'Réglé') : saute ? 'Ignorée' : lt ? 'En retard' : 'Passée';
-    const m = o && o.montant != null ? o.montant : r.montant;
-    return `<button class="item" data-act="rec:${esc(kk)}"><span class="dblock ${lt ? 'late' : ''}"><b>${d.getDate()}</b><small>${fMonthShort(d)}</small></span>
-      <span class="imain"><span class="ilabel">${esc(fLong(d))}</span><span class="isub"><span class="tag ${fait ? 'ok' : lt ? 'late' : ''}">${st}</span>${fait && o.espece ? '<span class="tag">Espèces</span>' : ''}</span></span>
-      <span class="iamt num">${saute ? '—' : money(r.sens === 'sortie' ? -m : m, true)}</span></button>`;
-  };
-  return `<div class="label" style="margin-top:16px">Échéances passées</div><div class="list">${L.map(row).join('')}</div>`;
+  return `<div class="label" style="margin-top:16px">Échéances passées</div><div class="list">${L.map(d => histoRow(r, histoInfo(r, d))).join('')}</div>`
+    + (all.length > 6 ? `<button class="btn" style="margin-top:10px;width:100%" data-act="rec-histo:${esc(r.id)}">Voir tout l’historique (${all.length} échéances)</button>` : '');
+}
+// Historique complet : toutes les échéances passées, avec les totaux réglés, en retard et ignorés.
+function sheetRecHisto(rid) {
+  const r = S.recs.find(x => x.id === rid); if (!r) return;
+  const L = occurrences(r, r.start, D(-1)).reverse().map(d => histoInfo(r, d));
+  const sum = f => L.filter(f).reduce((t, x) => t + x.m, 0), cnt = f => L.filter(f).length;
+  const nR = cnt(x => x.fait), nL = cnt(x => x.lt), nI = cnt(x => x.saute), nP = L.length - nR - nL - nI;
+  openSheet('Historique · ' + r.libelle, `
+    <dl class="kv">
+      <dt>Depuis le</dt><dd>${esc(fLong(r.start))}</dd>
+      <dt>Échéances passées</dt><dd>${L.length}</dd>
+      <dt>${r.sens === 'sortie' ? 'Réglées ou prélevées' : 'Reçues'}</dt><dd class="num">${nR} · ${money(sum(x => x.fait))}</dd>
+      ${nL ? `<dt>En retard</dt><dd class="num retard">${nL} · ${money(sum(x => x.lt))}</dd>` : ''}
+      ${nI ? `<dt>Ignorées</dt><dd>${nI}</dd>` : ''}
+      ${nP ? `<dt>Sans suivi</dt><dd>${nP} (avant le suivi des règlements)</dd>` : ''}
+    </dl>
+    <div class="list">${L.length ? L.map(x => histoRow(r, x)).join('') : '<div class="empty">Aucune échéance passée.</div>'}</div>`);
 }
 // Ligne « Dette » d'une fiche de paiement : touchez pour ouvrir la dette.
 const detteDl = id => { const d = getDette(id); if (!d) return '';
@@ -682,6 +703,8 @@ function sheetAjouter() {
     <button class="choice" data-act="form:dette">${ic('--danger-soft', '--danger', '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 11h6"/>')}<div><b>Dette</b><span>Somme due à une personne ou un organisme</span></div></button>
   </div>`);
 }
+// Solde bancaire : peut être négatif (découvert). Le clavier décimal de l'iPhone n'a pas de « − » : bouton ±.
+const soldeField = (label, attrs) => `<label class="field amount"><span>${label}</span><span class="pmwrap"><input ${attrs} type="text" inputmode="decimal"><button type="button" class="pm" data-act="pm" aria-label="Changer le signe : solde négatif (découvert)">±</button></span></label>`;
 const radio = (name, value, label, checked) => `<label><input type="radio" name="${name}" value="${value}" ${checked ? 'checked' : ''}><span>${label}</span></label>`;
 function catPicker(sel) { return `<div class="catpick">${S.cats.map(c => `<label><input type="radio" name="cat" value="${esc(c.id)}" ${c.id === sel ? 'checked' : ''}><span><i style="background:${esc(c.c)}">${esc(c.nom.charAt(0))}</i>${esc(c.nom)}</span></label>`).join('')}</div>`; }
 // Numéro suivant du carnet : dernier numéro émis du même type + 1 (zéros conservés).
@@ -762,7 +785,8 @@ function sheetRecaler() {
   openSheet('Recaler les soldes', `<form data-form="recaler">
     <p class="note" style="margin:0">Saisissez le solde affiché par votre banque aujourd’hui et le liquide que vous avez en main. Les prévisions repartiront de ces montants.</p>
     ${J.length ? `<div class="stack" style="gap:8px"><div class="label">Déjà sur le relevé ? Cochez ceux qui y figurent, pour ne pas les compter deux fois</div>${J.map(x => `<label class="toggle-row"><div><b>${esc(x.label)}</b><span class="num">${money(x.amt, true)} · prévu aujourd’hui${multi() ? ' · ' + esc(bankName(x.r)) : ''}</span></div><span class="switch"><input type="checkbox" name="deja" value="${esc(x.id)}" aria-label="${esc(x.label)} déjà sur le relevé"><i></i></span></label>`).join('')}</div>` : ''}
-    ${B().map(b => `<label class="field amount"><span>${esc(b.nom)} (DH)</span><input name="solde-${esc(b.id)}" type="text" inputmode="decimal" value="${b.solde}" required></label>`).join('')}
+    ${B().map(b => soldeField(esc(b.nom) + ' (DH)', `name="solde-${esc(b.id)}" value="${b.solde}" required`)).join('')}
+    <p class="note" style="margin:-6px 0 0">Compte à découvert ? Touchez ± pour saisir un solde négatif.</p>
     <label class="field amount"><span>Espèces (DH)</span><input id="s-esp" name="especes" type="text" inputmode="decimal" value="${esp()}" required></label>
     <button class="btn primary" type="submit">Enregistrer</button>
   </form>`);
@@ -790,7 +814,7 @@ function sheetBank(id) {
   openSheet(b ? b.nom : 'Nouvelle banque', `<form data-form="bank" data-id="${b ? esc(b.id) : ''}">
     <label class="field"><span>Intitulé du compte</span><input id="b-nom" name="nom" placeholder="Ex. BMCE courant, CIH pro…" value="${b ? esc(b.nom) : ''}" required></label>
     <label class="field"><span>RIB (facultatif)</span><input id="b-rib" name="rib" inputmode="numeric" autocomplete="off" placeholder="24 chiffres" value="${b ? esc(b.rib || '') : ''}"></label>
-    <label class="field amount"><span>Solde actuel (DH)</span><input id="b-solde" name="solde" type="text" inputmode="decimal" placeholder="0" value="${b ? b.solde : ''}" required></label>
+    ${soldeField('Solde actuel (DH) · ± si découvert', `id="b-solde" name="solde" placeholder="0" value="${b ? b.solde : ''}" required`)}
     <button class="btn primary" type="submit">Enregistrer</button>
     ${b && b.rib ? `<button class="btn" type="button" data-act="copy-rib:${esc(b.id)}">Copier le RIB</button>` : ''}
     ${b && multi() ? `<button class="btn danger" type="button" data-act="ask-del-bank:${esc(b.id)}">Supprimer ce compte</button>` : ''}
@@ -836,6 +860,9 @@ function sheetBackup(msg) {
     <p class="note" style="margin:0">Un fichier avec toutes vos données et photos, à enregistrer où vous voulez (Fichiers → OneDrive).</p>
     <div class="btnrow"><button class="btn" data-act="bk-export">Exporter un fichier</button><label class="btn" for="imp-file">Importer un fichier</label></div>
     <input id="imp-file" type="file" accept="application/json,.json" hidden>
+    ${AV ? `<div class="label" style="margin-top:6px">Retour en arrière</div>
+    <p class="note" style="margin:0">Avant ${{ fichier: 'l’importation', retour: 'le dernier retour en arrière' }[AV.source] || 'la restauration'} du ${esc(fdt(AV.at))}, ce téléphone avait ${AV.effets} effet(s), ${AV.recurrents} récurrent(s), ${AV.depenses} dépense(s)${AV.dettes ? ' et ' + AV.dettes + ' dette(s)' : ''}.</p>
+    <button class="btn" data-act="ask-undo-import">Revenir à ces données</button>` : ''}
     <div id="confirm"></div>
     ${conn ? '<button class="link" data-act="od-logout" style="align-self:flex-start;background:none;border:0;color:var(--muted);text-decoration:underline;font-size:13px">Se déconnecter de OneDrive</button>' : ''}
     ${L.length ? `<details><summary class="label" style="cursor:pointer">Journal de connexion</summary><ul class="journal">${L.map(e => `<li class="${e.ok ? 'ok' : 'err'}"><time>${esc(fdt(e.t))}</time><span>${esc(e.msg)}</span></li>`).join('')}</ul></details>` : ''}
@@ -849,14 +876,14 @@ async function sheetRestore() {
     if (!last && !list.length) { openSheet('Restaurer', `<div class="empty">Aucune sauvegarde trouvée sur ce compte OneDrive.</div>`); return; }
     const n = last ? `${(last.data.effets || []).length} effets, ${(last.data.recurrents || []).length} récurrents, ${(last.data.depenses || []).length} dépenses` + ((last.data.dettes || []).length ? `, ${last.data.dettes.length} dettes` : '') : '';
     openSheet('Restaurer', `<div class="stack" style="gap:10px">
-      <p class="note" style="margin:0">Les données de ce téléphone seront remplacées par la sauvegarde choisie.</p>
+      <p class="note" style="margin:0">Les données de ce téléphone seront remplacées par la sauvegarde choisie. Une copie est gardée : vous pourrez revenir en arrière depuis Réglages → Sauvegarde.</p>
       ${last ? `<button class="choice" data-act="restore-pick:donnees.json"><div><b>Dernière sauvegarde</b><span>${esc(fdt(last.exportedAt))} · ${esc(n)}</span></div></button>` : ''}
       ${list.length ? `<div class="label">Une copie par jour</div><div class="list">${list.map(v => `<button class="item" data-act="restore-pick:${esc(v.file)}"><span class="imain"><span class="ilabel">${esc(fDate(parseKey(v.day)))}</span><span class="isub"><span>Enregistrée ${esc(fdt(v.date))}</span></span></span><span class="go">›</span></button>`).join('')}</div>` : ''}
       <div id="confirm"></div>
     </div>`);
   } catch (e) { openSheet('Restaurer', `<div class="msg err">${esc(e.message)}</div>`); }
 }
-async function reloadData() { Object.assign(S, await store.loadAll()); ensureBanques(); BS = await backup.state(); await applyAuto(); render(); }
+async function reloadData() { Object.assign(S, await store.loadAll()); ensureBanques(); BS = await backup.state(); AV = await backup.avantImport(); await applyAuto(); render(); }
 
 
 /* ---------- Prélèvements automatiques ---------- */
@@ -1073,6 +1100,7 @@ async function onClick(ev) {
     case 'chart': closeSheet(); if (S.ui.tab !== 'accueil') go('accueil'); setTimeout(() => { const c = $('#chart'); if (c) c.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 30); break;
     case 'effet': sheetEffet(arg); break;
     case 'rec': sheetRec(arg); break;
+    case 'rec-histo': sheetRecHisto(arg); break;
     case 'dep': sheetDep(arg); break;
     case 'dette': sheetDette(arg); break;
     case 'dpay': { const [f, id] = arg.split(':'); if (f === 'effet') formEffet(null, null, { dette: id }); else if (f === 'echeancier') formEcheancier({ dette: id }); else if (f === 'recurrent') formRecurrent(null, { dette: id }); else formDepense({ dette: id }); break; }
@@ -1117,7 +1145,12 @@ async function onClick(ev) {
     case 'cat': sheetCat(arg); break;
     case 'backup': sheetBackup(); break;
     case 'restore': sheetRestore(); break;
-    case 'restore-pick': confirmBox('Remplacer toutes les données de ce téléphone par cette sauvegarde ?', 'restore-do:' + arg, 'Restaurer'); break;
+    case 'restore-pick': confirmBox('Remplacer toutes les données de ce téléphone par cette sauvegarde ?' + (S.compte ? ' Une copie des données actuelles est gardée.' : ''), 'restore-do:' + arg, 'Restaurer'); break;
+    case 'ask-undo-import': confirmBox(`Remplacer les données actuelles par celles d’avant le ${fdt(AV.at)} ? Les données actuelles seront gardées en copie.`, 'undo-import', 'Revenir'); break;
+    case 'undo-import':
+      try { await backup.undoImport(); await reloadData(); backup.schedule(1000); go('accueil'); toast('Données d’avant rétablies.'); }
+      catch (e) { sheetBackup({ text: 'Retour impossible : ' + e.message, err: true }); }
+      break;
     case 'restore-do': {
       openSheet('Restaurer', '<div class="msg">Restauration en cours…</div>');
       try { const r = await backup.restore(arg); await reloadData(); go('accueil'); toast('Données restaurées' + (r.missing ? ` (${r.missing} photo(s) introuvable(s))` : '') + '.'); }
@@ -1135,6 +1168,8 @@ async function onClick(ev) {
       if (!L.length) { toast('Aucun chèque ni LCN à venir.'); break; }
       sheetCal(buildIcs(L.map(effetEvent)), L.length + ' échéance' + (L.length > 1 ? 's' : ''), `${L.length} chèque(s) et LCN à venir, chacun avec un rappel la veille à 9 h. Les récurrents s’ajoutent un par un depuis leur fiche.`); break; }
     case 'cal-share': try { await shareFile(new File([pendingIcs], 'rappels-tresorerie.ics', { type: 'text/calendar' }), 'Choisissez Calendrier dans la liste.'); } catch (e) { toast(e.message); } break;
+    case 'pm': { const i = t.parentElement.querySelector('input'); const v = i.value.trim();
+      i.value = /^[-−]/.test(v) ? v.replace(/^[-−]\s*/, '') : '-' + v; i.classList.toggle('neg', i.value.startsWith('-')); i.focus(); break; }
     case 'confirm-cancel': { const b = t.closest('#confirm'); if (b) b.innerHTML = ''; break; }
     case 'debite': { const e = S.effets.find(x => x.id === arg); if (!e || !isOpen(e)) { closeSheet(); render(); break; } e.statut = 'debite'; e.dateStatut = TODAY; addBank(bankId(S, e), sensAmt(e.sens, e.montant)); persist(store.save('effets', e)); saveCompte(); closeSheet(); render(); toast((e.sens === 'recu' ? 'Encaissé' : 'Débité') + ' : ' + money(e.montant) + ' · ' + e.tiers + '.', 'rouvrir:' + e.id); break; }
     case 'rejete': { const e = S.effets.find(x => x.id === arg); e.statut = 'rejete'; e.dateStatut = TODAY; persist(store.save('effets', e)); closeSheet(); render(); toast('Marqué rejeté. Il ne compte plus dans les prévisions.'); break; }
@@ -1471,7 +1506,7 @@ function onChange(ev) {
   detteSync(ev);
   if (ev.target.id === 'imp-file' && ev.target.files && ev.target.files[0]) {
     pendingImport = ev.target.files[0]; ev.target.value = '';
-    confirmBox(S.compte ? `Remplacer toutes les données de ce téléphone par le fichier « ${pendingImport.name} » ?` : `Importer le fichier « ${pendingImport.name} » ?`, 'import-confirm', 'Importer');
+    confirmBox(S.compte ? `Remplacer toutes les données de ce téléphone par le fichier « ${pendingImport.name} » ? Une copie des données actuelles est gardée.` : `Importer le fichier « ${pendingImport.name} » ?`, 'import-confirm', 'Importer');
   }
   if (ev.target.classList && ev.target.classList.contains('filled')) ev.target.classList.remove('filled');
 }
@@ -1617,7 +1652,7 @@ async function start() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => { /* hors connexion indisponible */ });
   try { if (navigator.storage && navigator.storage.persist && !(await navigator.storage.persisted())) await navigator.storage.persist(); } catch { /* */ }
 
-  try { Object.assign(S, await store.loadAll()); ensureBanques(); BS = await backup.state(); await applyAuto(); }
+  try { Object.assign(S, await store.loadAll()); ensureBanques(); BS = await backup.state(); AV = await backup.avantImport().catch(() => null); await applyAuto(); }
   catch (e) { $('#view').innerHTML = `<section class="card"><b>Impossible d’ouvrir les données.</b><p class="note">${esc(e.message)}</p></section>`; return; }
   render();
   if (odMsg) {
