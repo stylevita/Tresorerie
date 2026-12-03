@@ -343,3 +343,8 @@ form[data-form=depense]{margin-top:4px}
 .recbank span{font-size:12.5px;color:var(--muted)}
 .recbank select{max-width:46vw;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--surface-2);color:inherit;font:inherit;font-size:14px}
 .kv dd.retard{color:var(--danger);font-weight:600}
+.pmwrap{display:flex;gap:8px;align-items:stretch}
+.pmwrap input{flex:1}
+.pmwrap input.neg{color:var(--danger)}
+.pm{flex:none;width:54px;text-align:center;border-radius:11px;border:1px solid var(--line);background:var(--surface-2);color:var(--ink);font:inherit;font-size:22px;font-weight:600;cursor:pointer}
+.pm:active{background:var(--accent-soft)}
