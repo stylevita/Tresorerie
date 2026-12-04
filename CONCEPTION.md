@@ -21,8 +21,10 @@ Maquette cliquable : https://claude.ai/artifact/J67ZvXHaSkvssiZSQoajW8 (fichier 
 | Sauvegarde | **Automatique sur Google Drive ou OneDrive** (au choix, un seul à la fois) + sauvegarde manuelle de secours |
 | Export | Excel (.xlsx) |
 | Lecture des chèques | **IA Claude** (`claude-opus-5-5`, vision + JSON structuré) à la prise de photo ; clé API saisie dans Réglages, stockée sur le téléphone ; l'utilisateur vérifie avant d'enregistrer |
-| Priorité | Simplicité : 4 onglets, ajout en 3 taps maximum |
+| Priorité | Simplicité : 4 onglets + bouton d'ajout, ajout en 3 taps maximum |
 | Dettes | Onglet dédié ; Réglages passe dans un bouton en haut à droite (5 éléments maximum dans la barre du bas) |
+| Organisation (v0.16) | Chaque chose à un seul endroit : **Échéances** = ce qui arrive (y compris la liste des récurrents) ; **Mois** = ce qui s'est passé et ce qui est engagé, mois par mois (remplace « Dépenses » et la vue « Par mois ») ; **Gérer** = les réglages. Vocabulaire : « Payé » (au lieu de « Réglé »), « Mettre à jour » (au lieu de « Recaler ») |
+| Paiement d'un récurrent | À chaque échéance, choix « Payé avec : banque(s) ou espèces », proposé selon l'habitude du récurrent ; case « Retenir pour les prochaines fois » |
 
 ---
 
@@ -30,12 +32,12 @@ Maquette cliquable : https://claude.ai/artifact/J67ZvXHaSkvssiZSQoajW8 (fichier 
 
 | Onglet | Contenu |
 |---|---|
-| **Accueil** | Solde actuel (recalable), solde prévu à 7 jours et en fin de mois, alertes, à sortir / à recevoir (aujourd'hui · 7 j · 30 j), courbe du solde prévu sur 30 jours |
-| **Échéances** | Liste groupée : en retard, aujourd'hui, 7 prochains jours, semaine suivante, dans le mois, plus tard. Filtres : chèques, LCN, récurrents, historique |
+| **Accueil** | Solde actuel (« Mettre à jour »), **Disponible jusqu'à la fin du mois** (point le plus bas du solde bancaire prévu), 3 alertes au plus (« Voir les N alertes »), carte « <mois précédent> en bref » les 10 premiers jours du mois, à sortir / à recevoir (aujourd'hui · 7 j · 30 j), courbe du solde prévu sur 30 jours |
+| **Échéances** | À venir uniquement. Liste groupée : en retard, aujourd'hui, 7 prochains jours, semaine suivante, dans le mois, plus tard. Filtres : tout, chèques, LCN, **récurrents** (la liste des récurrents, coût par mois et par an). Recherche sur tout : chèques, LCN, récurrents, dépenses, dettes |
 | **+** | Chèque/LCN · Charge récurrente · Dépense du jour · Dette |
-| **Dépenses** | Total du mois vs mois précédent, répartition fixe / chèques-LCN / quotidien, barres par catégorie, poste en plus forte hausse, détail par jour |
+| **Mois** | Navigation ‹ › de mois en mois. **Mois passé** : bilan réel (récurrents, chèques et LCN, dépenses, entrées), chaque total ouvre son détail avec la répartition banque / espèces, dépenses par catégorie, poste en hausse. **Mois en cours** : déjà sorti, reste prévu, budgets, dépenses favorites, « Ajouter une dépense ». **Mois à venir** : déjà engagé (chèques et LCN, récurrents). Vue **Tous les mois** : une carte par mois |
 | **Dettes** | Reste à payer total, liste des dettes en cours (envers qui, commentaire, reste, barre payé / à venir), dettes soldées. Fiche d'une dette : montants, paiements liés, « Ajouter un paiement » (chèque ou LCN, en plusieurs fois, dépense) |
-| **Réglages** (bouton en haut) | Solde, sauvegarde Google Drive ou OneDrive, restauration, export Excel, rappels Calendrier, récurrents, catégories |
+| **Gérer** (bouton en haut) | Comptes (banques, espèces, mise à jour des soldes, dépôt / retrait), catégories et budgets, export (Excel, Calendrier), sécurité et sauvegarde (verrouillage, Google Drive ou OneDrive, fichier de secours) |
 
 ---
 
@@ -90,9 +92,9 @@ Un effet dont l'échéance est passée mais pas confirmé compte **aujourd'hui**
 
 **Récurrents** : le jour est ramené au dernier jour du mois si besoin (ex. 31 → 30 novembre). Un montant estimé confirmé devient la nouvelle estimation.
 - **Automatique** : appliqué au solde le lendemain de l'échéance (prélèvement, virement de salaire).
-- **Non automatique ou en espèces** : chaque échéance se marque « réglée » (✓ rapide, ou depuis sa fiche avec le montant réel). Tant qu'elle ne l'est pas, une échéance passée est **en retard** : elle compte aujourd'hui dans les prévisions et déclenche une alerte. Elle peut aussi être ignorée (n'a pas eu lieu) ; une échéance future peut être sautée.
+- **Non automatique ou en espèces** : chaque échéance se marque « payée » (en choisissant banque ou espèces) (✓ rapide, ou depuis sa fiche avec le montant réel). Tant qu'elle ne l'est pas, une échéance passée est **en retard** : elle compte aujourd'hui dans les prévisions et déclenche une alerte. Elle peut aussi être ignorée (n'a pas eu lieu) ; une échéance future peut être sautée.
 - **Espèces** : le règlement sort des espèces ; ces échéances ne comptent pas dans le solde bancaire prévu ni dans la vue d'une banque.
-- **Annuler un règlement** remet l'argent là d'où il est sorti ; l'échéance redevient à régler.
+- **Annuler un règlement** remet l'argent là d'où il est sorti ; l'échéance redevient à payer.
 - **Modifier un récurrent** sans changer son calendrier garde sa date de départ (les mois passés ne bougent pas). Si la fréquence ou le jour change et qu'il a déjà un historique, l'ancien s'arrête la veille et un nouveau prend le relais.
 
 **Dettes**
@@ -104,11 +106,16 @@ Reste    = montant initial − payé − à venir
 Les échéances futures d'un récurrent lié ne sont pas déduites : elles comptent une fois réglées. Le formulaire propose le nombre d'échéances pour solder et la date de la dernière (ajustée au reste). Une alerte signale une dette soldée dont le récurrent est encore actif.
 Un chèque ou une LCN rejeté ne compte plus. « Couverte » : reste ≤ 0 mais des effets restent à débiter. « Soldée » : payé ≥ montant initial. Supprimer une dette garde ses paiements (sans lien). La dette elle-même ne change pas le solde : seuls ses paiements le font.
 
-**Statistiques du mois**
-- Charges fixes = occurrences des récurrents (sorties) du mois
-- Chèques/LCN = effets émis du mois, hors rejetés
-- Quotidien = dépenses saisies
-- Hausse signalée : catégorie à +30 % ou plus vs mois précédent (si ≥ 100 DH le mois précédent)
+**Bilan d'un mois (onglet Mois)**
+- Récurrents = échéances (sorties) du mois **payées** (marquées payées, prélevées automatiquement, ou antérieures au suivi = « sans suivi »). En retard, à venir et ignorées : affichées en gris, non comptées.
+- Chèques et LCN = effets émis dont l'**échéance** tombe dans le mois, **débités**. En retard, à venir, rejetés : affichés, non comptés.
+- Dépenses = dépenses saisies du mois.
+- Entrées = échéances de revenus reçues + effets reçus encaissés.
+- Chaque ligne indique comment elle a été payée (banque ou espèces) ; un récurrent payé compte sur la banque ou les espèces choisies au paiement.
+- Avec le filtre par banque, seul ce qui est passé par cette banque est compté.
+- Hausse signalée : catégorie à +30 % ou plus vs mois précédent (si ≥ 100 DH le mois précédent).
+
+**Disponible jusqu'à la fin du mois (Accueil)** = le point le plus bas du solde bancaire prévu entre aujourd'hui et la fin du mois.
 
 ---
 
@@ -190,7 +197,7 @@ Choix : **aucune étape de compilation**. Le code est du JavaScript moderne serv
 | 4 | Export Excel, rappels Calendrier (.ics), finitions | Version complète |
 
 
-## 10. État d’avancement (03/12/2026)
+## 10. État d’avancement (04/12/2026)
 
 | Étape | État |
 |---|---|
@@ -207,3 +214,4 @@ Choix : **aucune étape de compilation**. Le code est du JavaScript moderne serv
 | Récurrents : échéance réglée / en retard, paiement en espèces, lien à une dette, annuler un règlement, sauter une échéance, historique ; corrections (montant ajusté, historique gardé à la modification, échéancier sur la bonne banque, saisie des montants, restauration, photo remplacée) | ✅ v0.13.0 |
 | Solde à découvert (bouton ±), historique complet d’un récurrent avec totaux, restauration et import « tout ou rien » avec retour aux données d’avant | ✅ v0.14.0 |
 | Android : textes adaptés (empreinte, partage, Google Agenda) ; sauvegarde automatique au choix sur Google Drive ou OneDrive | ✅ v0.15.0 · ID client Google ajouté en v0.15.1 |
+| Réorganisation : onglet Mois (bilan mensuel des mois passés avec détail, mois en cours, mois à venir, tous les mois), récurrents dans Échéances, recherche sur tout, « Payé avec » banque ou espèces pour les récurrents, Disponible jusqu'à la fin du mois, Gérer | ✅ v0.16.0 |
