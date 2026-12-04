@@ -18,12 +18,23 @@ Application personnelle (PWA pour iPhone et Android) pour anticiper les chèques
 2. Toucher **⋮** (en haut à droite) → **Installer l'application** (ou **Ajouter à l'écran d'accueil**).
 3. Toujours ouvrir l'appli depuis cette icône.
 
+## Organisation de l'appli
+
+| Onglet | À quoi il sert |
+|---|---|
+| **Accueil** | Soldes, « Disponible jusqu'à la fin du mois », 3 alertes au plus, ce qui sort et rentre bientôt |
+| **Échéances** | Ce qui arrive : chèques, LCN, récurrents (avec leur coût par mois et par an). La recherche couvre tout : chèques, récurrents, dépenses, dettes |
+| **+** | Ajouter un chèque ou une LCN, un récurrent, une dépense, une dette |
+| **Mois** | Bilan de chaque mois passé (récurrents, chèques et LCN, dépenses, entrées) avec son détail, le mois en cours, les mois à venir ; vue « Tous les mois » |
+| **Dettes** | Ce qui reste à payer, par personne ou organisme |
+| **Gérer** (en haut à droite) | Comptes, catégories et budgets, export, sécurité et sauvegarde |
+
 Pour retrouver ses données sur un nouveau téléphone : écran d'accueil de l'appli → **Restaurer depuis Google Drive ou OneDrive**, ou **Importer un fichier de sauvegarde**.
 Utiliser un seul téléphone à la fois : deux téléphones écriraient chacun leur version dans la même sauvegarde.
 
 ## Sauvegarde automatique : Google Drive ou OneDrive
 
-Réglages → **Sauvegarde automatique** → choisir le service. Un seul service à la fois ; « Se déconnecter » permet d'en changer
+Gérer (bouton en haut à droite) → **Sauvegarde automatique** → choisir le service. Un seul service à la fois ; « Se déconnecter » permet d'en changer
 (la première sauvegarde sur le nouveau service vérifie s'il en contient déjà une et demande quoi faire).
 
 | | Google Drive | OneDrive |
